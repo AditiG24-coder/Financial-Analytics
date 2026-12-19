@@ -1,23 +1,31 @@
 """
-BlueWave Markets - Virtual Trading & Investment Planning Simulator (India focus)
-==============================================================================
+BlueWave - Virtual Trading with LIVE Yahoo Finance data
+=======================================================
+Team: Aditi Gupta, Prerna Gupta, Vaishali Sarangi, Kavita Srivastava,
+      Rutuja Somvanshi, Ranveer Goel
+
 Run:
-    pip install streamlit plotly pandas numpy
+    pip install streamlit plotly pandas numpy yfinance
     streamlit run bluewave_trading_app.py
 
-IMPORTANT
-- This is an EDUCATIONAL SIMULATOR. All stock prices and global market series are
-  SIMULATED with a factor model. They are NOT live NSE/BSE data.
-  (SEBI's circular of 24 May 2024 bars exchanges/intermediaries from sharing
-  real-time price data with virtual-trading / fantasy platforms.)
-- Nothing here is investment advice. Small-savings rates are defaults for the
-  Oct-Dec 2026 quarter and are editable - verify before using.
+Notes
+- Market data comes live from Yahoo Finance through the `yfinance` library.
+  Yahoo quotes for NSE/BSE can be delayed by a few minutes. Yahoo data is meant
+  for personal / educational use.
+- Virtual accounts are saved as JSON files in ./bluewave_accounts/.
+- On first run the app writes ./.streamlit/config.toml to force a light theme
+  (black text on white). Restart the app once after the first run.
+- Educational project. Not investment advice.
 """
 
+import json
 import re
 import urllib.request
-import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from io import StringIO
+from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -25,56 +33,85 @@ import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
 import streamlit as st
+import yfinance as yf
 from plotly.subplots import make_subplots
 
 # ----------------------------------------------------------------------------
-# 1. THEME - blue palette
+# 0. FORCE LIGHT THEME (so text is always black on white)
+# ----------------------------------------------------------------------------
+_CFG = Path.cwd() / ".streamlit" / "config.toml"
+if not _CFG.exists():
+    try:
+        _CFG.parent.mkdir(exist_ok=True)
+        _CFG.write_text('[theme]\nbase = "light"\nprimaryColor = "#1F5FBF"\n'
+                        'backgroundColor = "#FFFFFF"\nsecondaryBackgroundColor = "#EAF2FD"\n'
+                        'textColor = "#000000"\n')
+    except Exception:
+        pass
+
+# ----------------------------------------------------------------------------
+# 1. THEME - blue palette, black text
 # ----------------------------------------------------------------------------
 NAVY, DEEP, ROYAL, AZURE, SKY, ICE, MIST = (
     "#0A1F44", "#123C7A", "#1F5FBF", "#2F80ED", "#56A8F5", "#A9D3FB", "#E8F2FD")
-POS, NEG, WARN = "#0FA3B1", "#E4572E", "#F2A541"   # gain / loss / caution
+POS, NEG = "#0F9D58", "#D93025"
 BLUES = [ROYAL, SKY, NAVY, AZURE, ICE, "#7FB2E5", "#3D5A80", "#98C1D9", DEEP, "#5B8DEF"]
+TEAM = ["Aditi Gupta", "Prerna Gupta", "Vaishali Sarangi", "Kavita Srivastava",
+        "Rutuja Somvanshi", "Ranveer Goel"]
 
 pio.templates["bluewave"] = go.layout.Template(layout=dict(
-    colorway=BLUES,
-    font=dict(family="Inter, Segoe UI, sans-serif", color=NAVY, size=13),
-    paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="white",
+    colorway=BLUES, font=dict(family="Inter, Segoe UI, sans-serif", color="#000000", size=13),
+    paper_bgcolor="white", plot_bgcolor="white",
     xaxis=dict(gridcolor="#E3ECF7", zerolinecolor="#C9DBF3"),
     yaxis=dict(gridcolor="#E3ECF7", zerolinecolor="#C9DBF3"),
-    margin=dict(l=10, r=10, t=45, b=10),
-    hoverlabel=dict(bgcolor="white", font_color=NAVY)))
+    margin=dict(l=10, r=10, t=45, b=10), hoverlabel=dict(bgcolor="white", font_color="#000")))
 pio.templates.default = "plotly_white+bluewave"
 
-st.set_page_config(page_title="BlueWave Markets", page_icon="🌊", layout="wide")
+st.set_page_config(page_title="BlueWave", page_icon="🌊", layout="wide")
 
 st.markdown(f"""
 <style>
-.stApp {{background: linear-gradient(180deg,#F5F9FF 0%,#EAF2FD 100%);}}
+.stApp {{background:#FFFFFF;}}
+.stApp, .stApp p, .stApp li, .stApp label, .stApp span, .stApp h1, .stApp h2, .stApp h3,
+.stApp h4, .stApp h5, .stApp small, .stApp td, .stApp th, .stApp div[data-testid="stMarkdownContainer"],
+.stApp div[data-testid="stCaptionContainer"], div[data-testid="stMetricLabel"] *,
+div[data-testid="stMetricValue"], div[data-testid="stMetricValue"] * {{color:#000000 !important;}}
+div[data-testid="stCaptionContainer"] * {{color:#333333 !important;}}
+input, textarea, div[data-baseweb="input"], div[data-baseweb="input"] *, div[data-baseweb="select"] > div,
+div[data-baseweb="select"] *, div[data-baseweb="textarea"] {{background:#FFFFFF !important;color:#000 !important;}}
+div[data-baseweb="popover"] *, ul[role="listbox"], ul[role="listbox"] * {{background:#FFFFFF !important;color:#000 !important;}}
+div[data-testid="stExpander"] details, div[data-testid="stExpander"] summary {{background:#FFFFFF !important;}}
 section[data-testid="stSidebar"] {{background: linear-gradient(180deg,{NAVY},{DEEP});}}
-section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] label,
-section[data-testid="stSidebar"] h1, section[data-testid="stSidebar"] h2,
-section[data-testid="stSidebar"] h3, section[data-testid="stSidebar"] span,
-section[data-testid="stSidebar"] small {{color:{MIST} !important;}}
-h1, h2, h3, h4 {{color:{NAVY};}}
-div[data-testid="stMetric"] {{background:white;border:1px solid #D6E6FA;border-radius:12px;
-  padding:10px 14px;box-shadow:0 1px 3px rgba(18,60,122,.08);}}
-.bw-card {{background:white;border:1px solid #D6E6FA;border-left:5px solid {ROYAL};
-  border-radius:12px;padding:12px 16px;margin-bottom:10px;color:{NAVY};}}
-.bw-tag {{display:inline-block;background:{MIST};color:{DEEP};border-radius:999px;
-  padding:2px 10px;margin:2px;font-size:.78rem;font-weight:600;}}
-.bw-banner {{background:linear-gradient(90deg,{DEEP},{AZURE});color:white;border-radius:14px;
-  padding:14px 22px;margin-bottom:14px;}}
-.bw-banner h2 {{color:white;margin:0;}}
-.bw-banner p {{color:{MIST};margin:2px 0 0 0;}}
-.stButton>button {{background:{ROYAL};color:white;border:0;border-radius:8px;}}
-.stButton>button:hover {{background:{AZURE};color:white;}}
-.stTabs [data-baseweb="tab"] {{color:{DEEP};font-weight:600;}}
+section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] label, section[data-testid="stSidebar"] span,
+section[data-testid="stSidebar"] h1, section[data-testid="stSidebar"] h2, section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] small, section[data-testid="stSidebar"] div[data-testid="stCaptionContainer"] *
+{{color:#FFFFFF !important;}}
+section[data-testid="stSidebar"] input, section[data-testid="stSidebar"] div[data-baseweb="input"] *
+{{color:#000 !important;}}
+div[data-testid="stMetricValue"] > div {{font-size:1.45rem !important;}}
+div[data-testid="stMetric"] {{background:#FFFFFF;border:1px solid #CFE0F7;border-radius:12px;padding:10px 14px;}}
+.bw-top {{font-size:2.1rem;font-weight:800;color:{DEEP} !important;letter-spacing:.5px;margin:-30px 0 6px 0;}}
+.bw-top span {{color:{DEEP} !important;}}
+.bw-banner {{background:#FFFFFF;border:1px solid #CFE0F7;border-left:6px solid {ROYAL};border-radius:0;
+  padding:12px 20px;margin-bottom:14px;}}
+.bw-banner h2 {{margin:0;color:#000 !important;}}
+.bw-banner p {{margin:2px 0 0 0;color:#222 !important;}}
+.bw-card {{background:#FFFFFF;border:1px solid #CFE0F7;border-radius:12px;padding:12px 16px;margin-bottom:10px;}}
+.bw-tag {{display:inline-block;background:{MIST};color:{DEEP} !important;border-radius:999px;padding:2px 10px;
+  margin:2px;font-size:.78rem;font-weight:600;}}
+.bw-member {{background:{MIST};border:1px solid #CFE0F7;border-radius:12px;padding:14px;text-align:center;
+  font-weight:600;font-size:1.05rem;}}
+.stButton>button, .stDownloadButton>button {{background:{ROYAL};border:0;border-radius:8px;}}
+.stButton>button p, .stButton>button span, .stButton>button div {{color:#FFFFFF !important;}}
+.stButton>button:hover {{background:{AZURE};}}
+.stTabs [data-baseweb="tab"] p {{color:{DEEP} !important;font-weight:600;}}
 </style>""", unsafe_allow_html=True)
+
+st.markdown('<div class="bw-top"><span>🌊 BlueWave</span></div>', unsafe_allow_html=True)
 
 
 def banner(title, subtitle):
-    st.markdown(f'<div class="bw-banner"><h2>{title}</h2><p>{subtitle}</p></div>',
-                unsafe_allow_html=True)
+    st.markdown(f'<div class="bw-banner"><h2>{title}</h2><p>{subtitle}</p></div>', unsafe_allow_html=True)
 
 
 def card(html):
@@ -92,7 +129,8 @@ def show(fig, h=None):
 
 
 def inr(x, dec=0):
-    """Indian digit grouping: 12,34,567"""
+    if x is None or (isinstance(x, float) and np.isnan(x)):
+        return "—"
     sign = "-" if x < 0 else ""
     x = abs(float(x))
     whole = int(x) if dec else int(round(x))
@@ -106,277 +144,231 @@ def inr(x, dec=0):
 
 
 def short_inr(x):
-    a = abs(x)
+    if x is None or (isinstance(x, float) and np.isnan(x)):
+        return "—"
+    a, sg = abs(x), "-" if x < 0 else ""
     if a >= 1e7:
-        return f"{'-' if x < 0 else ''}₹{a/1e7:.2f} Cr"
+        return f"{sg}₹{a/1e7:.2f} Cr"
     if a >= 1e5:
-        return f"{'-' if x < 0 else ''}₹{a/1e5:.2f} L"
+        return f"{sg}₹{a/1e5:.2f} L"
     return inr(x)
 
 
 # ----------------------------------------------------------------------------
-# 2. STATIC KNOWLEDGE BASE
+# 2. REFERENCE LISTS (tickers only - all prices come live from Yahoo)
 # ----------------------------------------------------------------------------
-# (symbol, name, sector, start price, beta to market, idiosyncratic daily vol)
-UNIVERSE = [
-    ("TCS", "Tata Consultancy Services", "IT", 3400, 0.80, 0.010),
-    ("INFY", "Infosys", "IT", 1600, 0.90, 0.011),
-    ("HCLTECH", "HCL Technologies", "IT", 1650, 0.85, 0.011),
-    ("HDFCBANK", "HDFC Bank", "Banking", 1000, 1.00, 0.009),
-    ("ICICIBANK", "ICICI Bank", "Banking", 1400, 1.05, 0.009),
-    ("SBIN", "State Bank of India", "Banking", 900, 1.20, 0.011),
-    ("HINDUNILVR", "Hindustan Unilever", "FMCG", 2450, 0.60, 0.008),
-    ("ITC", "ITC", "FMCG", 410, 0.65, 0.009),
-    ("NESTLEIND", "Nestle India", "FMCG", 1250, 0.55, 0.008),
-    ("MARUTI", "Maruti Suzuki", "Auto", 15000, 0.95, 0.011),
-    ("M&M", "Mahindra & Mahindra", "Auto", 3500, 1.10, 0.012),
-    ("BAJAJ-AUTO", "Bajaj Auto", "Auto", 9000, 0.90, 0.011),
-    ("SUNPHARMA", "Sun Pharma", "Pharma", 1750, 0.60, 0.010),
-    ("DRREDDY", "Dr. Reddy's Labs", "Pharma", 1250, 0.60, 0.011),
-    ("CIPLA", "Cipla", "Pharma", 1550, 0.55, 0.010),
-    ("RELIANCE", "Reliance Industries", "Energy", 1500, 1.00, 0.010),
-    ("ONGC", "ONGC", "Energy", 245, 1.10, 0.013),
-    ("NTPC", "NTPC", "Energy", 340, 0.90, 0.011),
-    ("TATASTEEL", "Tata Steel", "Metals", 170, 1.40, 0.016),
-    ("HINDALCO", "Hindalco", "Metals", 780, 1.35, 0.015),
-    ("LT", "Larsen & Toubro", "Capital Goods", 3900, 1.15, 0.011),
-    ("BEL", "Bharat Electronics", "Capital Goods", 410, 1.25, 0.015),
-    ("BHARTIARTL", "Bharti Airtel", "Telecom", 2000, 0.80, 0.010),
-    ("DLF", "DLF", "Realty", 780, 1.50, 0.017),
-]
-UDF = pd.DataFrame(UNIVERSE, columns=["symbol", "name", "sector", "start", "beta", "idio"]).set_index("symbol")
-SYMBOLS = list(UDF.index)
-SECTORS = sorted(UDF["sector"].unique())
-
-# Global factors -> Indian sectors. Value = approx % move in sector for ONE unit of shock.
-FACTORS = {
-    "US yields / Fed hawkish": "+25 bps",
-    "Crude oil up": "+10%",
-    "Rupee weakens (USD/INR up)": "+1%",
-    "China slowdown": "-1 pp GDP",
-    "Global risk-off": "VIX +5",
-    "US tech spending up": "+5%",
+NIFTY50 = {
+    "RELIANCE.NS": ("Reliance Industries", "Energy"), "ONGC.NS": ("ONGC", "Energy"),
+    "COALINDIA.NS": ("Coal India", "Energy"), "NTPC.NS": ("NTPC", "Power"), "POWERGRID.NS": ("Power Grid", "Power"),
+    "TCS.NS": ("TCS", "IT"), "INFY.NS": ("Infosys", "IT"), "HCLTECH.NS": ("HCL Technologies", "IT"),
+    "WIPRO.NS": ("Wipro", "IT"), "TECHM.NS": ("Tech Mahindra", "IT"),
+    "HDFCBANK.NS": ("HDFC Bank", "Banking"), "ICICIBANK.NS": ("ICICI Bank", "Banking"),
+    "SBIN.NS": ("State Bank of India", "Banking"), "KOTAKBANK.NS": ("Kotak Mahindra Bank", "Banking"),
+    "AXISBANK.NS": ("Axis Bank", "Banking"),
+    "BAJFINANCE.NS": ("Bajaj Finance", "Financials"), "BAJAJFINSV.NS": ("Bajaj Finserv", "Financials"),
+    "SHRIRAMFIN.NS": ("Shriram Finance", "Financials"), "JIOFIN.NS": ("Jio Financial Services", "Financials"),
+    "HDFCLIFE.NS": ("HDFC Life", "Financials"), "SBILIFE.NS": ("SBI Life", "Financials"),
+    "HINDUNILVR.NS": ("Hindustan Unilever", "FMCG"), "ITC.NS": ("ITC", "FMCG"),
+    "NESTLEIND.NS": ("Nestle India", "FMCG"), "TATACONSUM.NS": ("Tata Consumer", "FMCG"),
+    "MARUTI.NS": ("Maruti Suzuki", "Auto"), "M&M.NS": ("Mahindra & Mahindra", "Auto"),
+    "BAJAJ-AUTO.NS": ("Bajaj Auto", "Auto"), "EICHERMOT.NS": ("Eicher Motors", "Auto"),
+    "TMPV.NS": ("Tata Motors Passenger Vehicles", "Auto"),
+    "SUNPHARMA.NS": ("Sun Pharma", "Pharma & Health"), "DRREDDY.NS": ("Dr. Reddy's", "Pharma & Health"),
+    "CIPLA.NS": ("Cipla", "Pharma & Health"), "APOLLOHOSP.NS": ("Apollo Hospitals", "Pharma & Health"),
+    "MAXHEALTH.NS": ("Max Healthcare", "Pharma & Health"),
+    "TATASTEEL.NS": ("Tata Steel", "Metals"), "JSWSTEEL.NS": ("JSW Steel", "Metals"),
+    "HINDALCO.NS": ("Hindalco", "Metals"),
+    "ULTRACEMCO.NS": ("UltraTech Cement", "Materials"), "GRASIM.NS": ("Grasim", "Materials"),
+    "ASIANPAINT.NS": ("Asian Paints", "Consumer"), "TITAN.NS": ("Titan", "Consumer"),
+    "TRENT.NS": ("Trent", "Consumer"), "ETERNAL.NS": ("Eternal (Zomato)", "Consumer"),
+    "INDIGO.NS": ("InterGlobe Aviation", "Consumer"),
+    "LT.NS": ("Larsen & Toubro", "Infra & Capital Goods"), "BEL.NS": ("Bharat Electronics", "Infra & Capital Goods"),
+    "ADANIENT.NS": ("Adani Enterprises", "Infra & Capital Goods"),
+    "ADANIPORTS.NS": ("Adani Ports", "Infra & Capital Goods"),
+    "BHARTIARTL.NS": ("Bharti Airtel", "Telecom"),
 }
-FKEYS = list(FACTORS)
-SENS = {  # columns follow FKEYS order. Illustrative, based on typical transmission channels.
-    "IT":            [-0.6, -0.1, +1.2, -0.2, -1.0, +2.0],
-    "Banking":       [-1.2, -0.6, -0.4, -0.1, -1.5, 0.0],
-    "FMCG":          [-0.3, -1.0, -0.2, 0.0, -0.3, 0.0],
-    "Auto":          [-0.8, -1.2, -0.3, -0.3, -1.2, 0.0],
-    "Pharma":        [-0.2, -0.2, +0.9, +0.2, -0.2, 0.0],
-    "Energy":        [-0.4, +0.5, -0.3, -0.5, -0.8, 0.0],
-    "Metals":        [-0.7, -0.3, +0.4, -2.5, -1.6, 0.0],
-    "Capital Goods": [-0.9, -0.4, -0.2, -0.3, -1.3, 0.0],
-    "Telecom":       [-0.5, -0.1, -0.3, 0.0, -0.5, 0.0],
-    "Realty":        [-1.5, -0.3, -0.2, 0.0, -1.8, 0.0],
-}
-SENS_DF = pd.DataFrame(SENS, index=FKEYS).T
-
-SECTOR_NOTES = {
-    "IT": ("US/EU tech budgets, USD/INR, AI services demand", "Client concentration in US; visa and tariff policy"),
-    "Banking": ("Credit growth, RBI policy rate, deposit costs", "Asset quality cycles; NIM squeeze when rates fall"),
-    "FMCG": ("Rural demand, input costs (palm oil, crude derivatives)", "Valuations often rich; slow growth phases"),
-    "Auto": ("Rural income, EV transition, fuel prices, interest rates", "Commodity costs; regulatory emission norms"),
-    "Pharma": ("US generics pricing, USFDA inspections, rupee", "US tariff and pricing pressure; plant observations"),
-    "Energy": ("Crude, gas prices, government pricing policy", "Windfall taxes; policy-driven pricing"),
-    "Metals": ("China demand, global commodity cycle", "Highly cyclical; dumping and duty changes"),
-    "Capital Goods": ("Government capex, defence orders, PLI manufacturing", "Execution delays; high valuations"),
-    "Telecom": ("Tariff hikes, data usage, 5G monetisation", "Capex intensity; regulatory dues"),
-    "Realty": ("Home-loan rates, urban income, inventory cycles", "Very rate-sensitive; leverage"),
-}
+INDICES = {"Nifty 50": "^NSEI", "Sensex": "^BSESN", "Bank Nifty": "^NSEBANK", "India VIX": "^INDIAVIX",
+           "USD/INR": "INR=X", "Gold (USD)": "GC=F", "Brent (USD)": "BZ=F"}
+SECTOR_IDX = {"Bank": "^NSEBANK", "IT": "^CNXIT", "FMCG": "^CNXFMCG", "Auto": "^CNXAUTO",
+              "Pharma": "^CNXPHARMA", "Energy": "^CNXENERGY", "Metal": "^CNXMETAL", "Realty": "^CNXREALTY",
+              "Infra": "^CNXINFRA", "PSU Bank": "^CNXPSUBANK", "Media": "^CNXMEDIA",
+              "Financial Services": "NIFTY_FIN_SERVICE.NS"}
+GLOBAL = {"S&P 500": "^GSPC", "Nasdaq": "^IXIC", "FTSE 100": "^FTSE", "Nikkei 225": "^N225",
+          "Hang Seng": "^HSI", "Shanghai": "000001.SS", "US 10Y yield": "^TNX", "US VIX": "^VIX",
+          "Brent crude": "BZ=F", "Gold": "GC=F", "USD/INR": "INR=X", "Dollar index": "DX-Y.NYB"}
+FACTORS = {"S&P 500": "^GSPC", "Brent crude": "BZ=F", "USD/INR": "INR=X", "US 10Y yield": "^TNX",
+           "Shanghai": "000001.SS", "US VIX": "^VIX"}
+LISTED_ALTS = {"GOLDBEES.NS": "Gold ETF (Nippon)", "SILVERBEES.NS": "Silver ETF (Nippon)",
+               "EMBASSY.NS": "Embassy Office Parks REIT", "MINDSPACE.NS": "Mindspace REIT",
+               "BIRET.NS": "Brookfield India REIT", "NXST.NS": "Nexus Select Trust REIT",
+               "PGINVIT.NS": "PowerGrid InvIT", "MON100.NS": "Nasdaq 100 ETF (Motilal)",
+               "LIQUIDBEES.NS": "Liquid ETF", "GILT5YBEES.NS": "5-yr G-Sec ETF"}
 
 THEMES = [
-    dict(name="Defence indigenisation", sectors=["Capital Goods"],
-         drivers="Import substitution lists, rising defence capex, export orders",
-         risks="Order-flow lumpiness, rich valuations", horizon="5-10 yrs",
-         view="Access via diversified capital-goods or defence index fund; cap at 5% of equity."),
-    dict(name="Renewables & power transmission", sectors=["Energy", "Capital Goods"],
-         drivers="500 GW non-fossil target, grid and storage build-out",
-         risks="Tariff bids, interest-rate sensitivity", horizon="5-15 yrs",
-         view="Prefer established utilities and InvITs for income over small-cap speculation."),
-    dict(name="AI, data centres & digital services", sectors=["IT", "Telecom"],
-         drivers="GenAI services, global capability centres, data-centre capacity",
-         risks="AI may cut traditional IT billing; global slowdown", horizon="3-10 yrs",
-         view="Large-cap IT via index funds; avoid hype-driven small caps."),
-    dict(name="EV & auto components", sectors=["Auto", "Metals"],
-         drivers="PLI scheme, battery cost declines, 2W/3W electrification",
-         risks="Subsidy changes, Chinese competition", horizon="5-10 yrs",
-         view="Hold through broad auto exposure; do not concentrate in single EV names."),
-    dict(name="Financialisation of savings", sectors=["Banking"],
-         drivers="SIP inflows, demat growth, insurance penetration",
-         risks="Market downturns hit flows; regulatory caps on fees", horizon="10+ yrs",
-         view="Large private banks and diversified financial index funds."),
-    dict(name="Rural & mass consumption", sectors=["FMCG", "Auto"],
-         drivers="Monsoon, rural wages, tax relief on incomes",
-         risks="Weak monsoon, food inflation", horizon="3-7 yrs",
-         view="Defensive core holding; buy on valuation comfort, not on momentum."),
-    dict(name="Infrastructure & railways", sectors=["Capital Goods", "Realty"],
-         drivers="Budget capex, Gati Shakti, urban transit",
-         risks="Fiscal tightening, execution", horizon="5-10 yrs",
-         view="Infra index funds or InvITs give steadier exposure than PSU momentum stocks."),
-    dict(name="China+1 manufacturing", sectors=["Pharma", "Metals", "Capital Goods"],
-         drivers="Supply-chain diversification, PLI, trade deals",
-         risks="Global tariff wars, slow land/labour reforms", horizon="5-15 yrs",
-         view="Diversified manufacturing funds; review annually."),
+    dict(name="Defence & capital goods", idx=["Infra"], view="Diversified capital-goods exposure; cap at 5% of equity."),
+    dict(name="Banking & credit growth", idx=["Bank", "Financial Services"], view="Large private banks / index ETF."),
+    dict(name="AI & digital services", idx=["IT"], view="Large-cap IT via index ETF; avoid hype small caps."),
+    dict(name="Rural & mass consumption", idx=["FMCG", "Auto"], view="Defensive core; buy on valuation comfort."),
+    dict(name="Energy transition & power", idx=["Energy"], view="Established utilities and InvITs for income."),
+    dict(name="Metals & China cycle", idx=["Metal"], view="Cyclical - only small, tactical positions."),
+    dict(name="Real estate & housing", idx=["Realty"], view="Rate-sensitive; REITs are the steadier route."),
+    dict(name="PSU re-rating", idx=["PSU Bank"], view="Volatile; keep below 5% for conservative investors."),
 ]
 
-# Alternative investments (indicative; verify current rules and returns)
-ALT = pd.DataFrame([
-    # name, risk 1-5, liquidity 1-5 (5 = high), min ticket ₹, return low, return high, regulator, tax note, conservative fit
-    ["Gold ETF / Gold fund", 2, 5, 100, 6, 10, "SEBI", "LTCG 12.5% after 12 months (ETF)", "Yes - 5-10%"],
-    ["Sovereign Gold Bond (secondary market)", 2, 3, 7000, 6, 10, "RBI", "Redemption at maturity tax-free; new issues not being offered", "Yes"],
-    ["Silver ETF", 3, 5, 100, 4, 14, "SEBI", "LTCG 12.5% after 12 months", "Small (≤3%)"],
-    ["REITs (listed)", 3, 4, 300, 6, 10, "SEBI", "Distribution mix of interest/dividend/capital repayment taxed differently", "Yes - income"],
-    ["InvITs (roads, power lines)", 3, 3, 100, 7, 11, "SEBI", "Similar to REITs; check distribution break-up", "Yes - income"],
-    ["Small & Medium REITs (fractional real estate)", 4, 2, 1000000, 8, 12, "SEBI", "New category; limited track record", "Limited"],
-    ["G-Secs / T-Bills (RBI Retail Direct)", 1, 3, 10000, 6, 7.5, "RBI", "Interest taxed at slab", "Yes - core"],
-    ["RBI Floating Rate Savings Bonds", 1, 1, 1000, 8, 8.1, "RBI", "Taxable; 7-yr lock-in", "Yes - income"],
-    ["Corporate bonds (AAA via OBPP)", 2, 2, 10000, 7, 8.5, "SEBI", "Taxed at slab", "AAA only"],
-    ["Corporate bonds (A or lower)", 4, 2, 10000, 9, 13, "SEBI", "Taxed at slab; default risk", "No"],
-    ["International funds / ETFs", 3, 4, 500, 6, 14, "SEBI/RBI (LRS)", "Taxed as non-equity fund", "Yes - ≤10% of equity"],
-    ["P2P lending (NBFC-P2P)", 5, 1, 10000, 8, 14, "RBI", "Taxed at slab; defaults common", "No"],
-    ["Invoice discounting", 4, 1, 50000, 9, 12, "Partly regulated", "Taxed at slab; platform risk", "No"],
-    ["PMS", 4, 3, 5000000, 0, 18, "SEBI", "Pass-through: taxed like direct shares", "No (cost, concentration)"],
-    ["AIF Cat I/II", 4, 1, 10000000, 0, 18, "SEBI", "Category-specific", "No"],
-    ["Crypto assets", 5, 4, 100, -60, 100, "Not regulated as securities", "30% flat + 1% TDS, no loss set-off", "No"],
-    ["Art & collectibles", 5, 1, 100000, -20, 20, "Unregulated", "Capital gains on sale", "No"],
-], columns=["Instrument", "Risk", "Liquidity", "Min ticket", "Ret low %", "Ret high %",
-            "Regulator", "Tax note", "Conservative fit"])
-
-# Conservative model allocations by age (equity / debt / gold / alternatives / cash)
-AGE_GROUPS = {
-    "18-30": [60, 25, 7, 3, 5],
-    "31-40": [50, 32, 8, 5, 5],
-    "41-50": [40, 40, 8, 5, 7],
-    "51-60": [30, 50, 8, 5, 7],
-    "60+":   [20, 58, 7, 5, 10],
-}
-ASSETS = ["Equity", "Debt", "Gold", "Alternatives", "Cash"]
-ASSET_RET = {"Equity": (0.11, 0.18), "Debt": (0.07, 0.03), "Gold": (0.08, 0.14),
-             "Alternatives": (0.08, 0.10), "Cash": (0.06, 0.01)}  # long-run assumptions
-
-STRESS = pd.DataFrame({  # approx peak-to-trough % moves in INR terms (illustrative)
-    "2008 Global Financial Crisis": [-55, 6, 25, -30, 7],
-    "2013 Taper tantrum": [-10, -4, 10, -8, 2],
-    "2020 Covid crash": [-38, 2, 5, -25, 1],
-    "2022 Global rate shock": [-12, -1, 5, -6, 4],
-    "Severe stagflation (hypothetical)": [-30, -8, 20, -15, 3],
-}, index=ASSETS).T
-
 # ----------------------------------------------------------------------------
-# 3. MARKET SIMULATOR (factor model) - not live data
+# 3. LIVE DATA LAYER (Yahoo Finance via yfinance)
 # ----------------------------------------------------------------------------
-def gen_returns(rng, n):
-    """Daily returns for all stocks, driven by market + sector + global factors."""
-    z = rng.standard_normal((n, len(FKEYS)))          # standardised global shocks
-    riskoff = z[:, FKEYS.index("Global risk-off")]
-    mkt = 0.00045 + 0.0075 * rng.standard_normal(n) - 0.0035 * riskoff
-    sector_ret = {s: 0.004 * rng.standard_normal(n) + z @ np.array(SENS[s]) * 0.0025 for s in SECTORS}
-    cols = [UDF.loc[s, "beta"] * mkt + sector_ret[UDF.loc[s, "sector"]]
-            + UDF.loc[s, "idio"] * rng.standard_normal(n) for s in SYMBOLS]
-    return np.column_stack(cols), z
+def _naive(idx):
+    return idx.tz_localize(None) if getattr(idx, "tz", None) is not None else idx
 
 
-@st.cache_data
-def simulate_history(days=300, seed=11):
-    rng = np.random.default_rng(seed)
-    rets, z = gen_returns(rng, days)
-    dates = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=days)
-    prices = pd.DataFrame(np.cumprod(1 + rets, axis=0) * UDF["start"].values, index=dates, columns=SYMBOLS)
-    gz = pd.DataFrame(z, index=dates, columns=FKEYS)
-    return prices, gz
+@st.cache_data(ttl=20, show_spinner=False)
+def quote(sym):
+    """Live last price, previous close, change %, currency."""
+    try:
+        t = yf.Ticker(sym)
+        fi = t.fast_info
+        last, prev = float(fi.last_price), float(fi.previous_close)
+        cur = fi.currency or "INR"
+        if not np.isfinite(last):
+            raise ValueError
+    except Exception:
+        try:
+            h = yf.Ticker(sym).history(period="5d")
+            last, prev, cur = float(h.Close.iloc[-1]), float(h.Close.iloc[-2]), "INR"
+        except Exception:
+            return None
+    return dict(last=last, prev=prev, chg=(last / prev - 1) * 100 if prev else 0.0, currency=cur)
 
 
-def global_proxies(gz):
-    """Turn factor shocks into readable (simulated) global series."""
-    return pd.DataFrame({
-        "US 10Y yield %": 4.2 + np.cumsum(0.03 * gz["US yields / Fed hawkish"]),
-        "Brent $/bbl": 75 * np.cumprod(1 + 0.017 * gz["Crude oil up"]),
-        "USD/INR": 88 * np.cumprod(1 + 0.003 * gz["Rupee weakens (USD/INR up)"]),
-        "China index": 3300 * np.cumprod(1 + 0.0003 - 0.011 * gz["China slowdown"]),
-        "US equity index": 6500 * np.cumprod(1 + 0.0005 - 0.01 * gz["Global risk-off"]
-                                             + 0.004 * gz["US tech spending up"]),
-    }, index=gz.index)
+@st.cache_data(ttl=120, show_spinner=False)
+def history(sym, period="1y", interval="1d"):
+    try:
+        df = yf.Ticker(sym).history(period=period, interval=interval, auto_adjust=True)
+        df.index = _naive(df.index)
+        return df
+    except Exception:
+        return pd.DataFrame()
 
 
-ss = st.session_state
-if "prices" not in ss:
-    p, g = simulate_history()
-    ss.prices, ss.gz = p.copy(), g.copy()
-    ss.cash = 10_00_000.0
-    ss.holdings = {}            # sym -> {"qty", "avg", "sl"}
-    ss.txns = []
-    ss.realized = 0.0
-    ss.alerts = []
-    ss.step = 0
-    ss.watch = ["RELIANCE", "TCS", "HDFCBANK", "LT"]
-    ss.alloc = None
-    ss.news = []
-
-
-def charges(value):
-    """Approx delivery charges: brokerage + STT + exchange + GST + stamp (~0.12%)."""
-    return round(value * 0.0012, 2)
-
-
-def ltp(sym):
-    return float(ss.prices[sym].iloc[-1])
-
-
-def portfolio_value():
-    return sum(h["qty"] * ltp(s) for s, h in ss.holdings.items())
-
-
-def execute(sym, side, qty, price, note="Manual"):
-    value = qty * price
-    fee = charges(value)
-    if side == "BUY":
-        if value + fee > ss.cash:
-            return False, "Not enough virtual cash."
-        h = ss.holdings.get(sym, {"qty": 0, "avg": 0.0, "sl": None})
-        h["avg"] = (h["qty"] * h["avg"] + value + fee) / (h["qty"] + qty)
-        h["qty"] += qty
-        ss.holdings[sym] = h
-        ss.cash -= value + fee
-        pnl = 0.0
+@st.cache_data(ttl=600, show_spinner=False)
+def closes(symbols, period="1y", interval="1d"):
+    """Batch close prices for a tuple of tickers -> DataFrame (columns = tickers)."""
+    symbols = tuple(symbols)
+    try:
+        df = yf.download(list(symbols), period=period, interval=interval, auto_adjust=True,
+                         progress=False, group_by="column", threads=True)
+    except Exception:
+        return pd.DataFrame()
+    if df is None or df.empty:
+        return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex):
+        c = df["Close"]
     else:
-        h = ss.holdings.get(sym)
-        if not h or h["qty"] < qty:
-            return False, "You do not hold that many shares."
-        pnl = (price - h["avg"]) * qty - fee
-        ss.realized += pnl
-        ss.cash += value - fee
-        h["qty"] -= qty
-        if h["qty"] == 0:
-            del ss.holdings[sym]
-    ss.txns.append(dict(date=ss.prices.index[-1].date(), symbol=sym, side=side, qty=qty,
-                        price=round(price, 2), charges=fee, realized_pnl=round(pnl, 2), note=note))
-    return True, f"{side} {qty} {sym} @ {inr(price, 2)} done (charges {inr(fee, 2)})."
+        c = df[["Close"]].rename(columns={"Close": symbols[0]})
+    c.index = _naive(c.index)
+    return c.dropna(how="all", axis=1).ffill()
 
 
-def step_market(days=1):
-    for _ in range(days):
-        rng = np.random.default_rng(1000 + ss.step)
-        rets, z = gen_returns(rng, 1)
-        nd = ss.prices.index[-1] + pd.offsets.BDay(1)
-        newp = ss.prices.iloc[-1].values * (1 + rets[0])
-        ss.prices.loc[nd] = newp
-        ss.gz.loc[nd] = z[0]
-        ss.step += 1
-        for sym, h in list(ss.holdings.items()):      # stop-loss engine
-            if h.get("sl") and ltp(sym) <= h["sl"]:
-                q = h["qty"]
-                execute(sym, "SELL", q, ltp(sym), note="Stop-loss")
-                ss.alerts.append(f"{nd.date()}: stop-loss hit on {sym}, sold {q} @ {inr(ltp(sym), 2)}")
+@st.cache_data(ttl=3600, show_spinner=False)
+def info(sym):
+    try:
+        return yf.Ticker(sym).info or {}
+    except Exception:
+        return {}
 
 
-def sector_index(prices):
-    norm = prices / prices.iloc[0] * 100
-    return pd.DataFrame({s: norm[UDF.index[UDF.sector == s]].mean(axis=1) for s in SECTORS})
+def infos(symbols):
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        return dict(zip(symbols, ex.map(info, symbols)))
 
 
-def sim50(prices):
-    return (prices / prices.iloc[0]).mean(axis=1) * 25000
+@st.cache_data(ttl=3600, show_spinner=False)
+def quarterly(sym):
+    try:
+        q = yf.Ticker(sym).quarterly_income_stmt
+        rows = [r for r in ["Total Revenue", "Net Income"] if r in q.index]
+        return q.loc[rows].T.sort_index() if rows else pd.DataFrame()
+    except Exception:
+        return pd.DataFrame()
+
+
+def _parse_news(items):
+    out = []
+    for it in items or []:
+        c = it.get("content", it) if isinstance(it, dict) else {}
+        title = c.get("title")
+        if not title:
+            continue
+        link = (c.get("canonicalUrl") or {}).get("url") or (c.get("clickThroughUrl") or {}).get("url") or c.get("link")
+        pub = (c.get("provider") or {}).get("displayName") or c.get("publisher") or ""
+        d = c.get("pubDate") or c.get("providerPublishTime")
+        if isinstance(d, (int, float)):
+            d = datetime.fromtimestamp(d).isoformat()
+        out.append(dict(title=title, link=link, publisher=pub, date=str(d or "")[:16].replace("T", " ")))
+    return out
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def news(sym):
+    try:
+        return _parse_news(yf.Ticker(sym).news)
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def news_search(q):
+    try:
+        return _parse_news(yf.Search(q, max_results=1, news_count=12).news)
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def search(q):
+    try:
+        res = yf.Search(q, max_results=12, news_count=0).quotes
+    except Exception:
+        return []
+    return [dict(symbol=r["symbol"], name=r.get("longname") or r.get("shortname") or r["symbol"],
+                 exchange=r.get("exchDisp") or r.get("exchange", ""), type=r.get("quoteType", ""))
+            for r in res if r.get("symbol")]
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def nse_equity_list():
+    """Full NSE equity list (2,000+ companies) from NSE's public CSV. Empty if unreachable."""
+    try:
+        req = urllib.request.Request("https://archives.nseindia.com/content/equities/EQUITY_L.csv",
+                                     headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            df = pd.read_csv(StringIO(r.read().decode("utf-8", "ignore")))
+        df.columns = [c.strip() for c in df.columns]
+        return {f"{s.strip()}.NS": n.strip() for s, n in zip(df["SYMBOL"], df["NAME OF COMPANY"])}
+    except Exception:
+        return {}
+
+
+def fx_inr(cur):
+    """Live conversion rate from a quote currency to INR."""
+    if cur in (None, "INR"):
+        return 1.0
+    div = 100.0 if cur in ("GBp", "GBX", "ZAc", "ILA") else 1.0
+    base = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS"}.get(cur, cur)
+    q = quote(f"{base}INR=X")
+    return q["last"] / div if q else float("nan")
+
+
+def market_status():
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    is_open = now.weekday() < 5 and (9, 15) <= (now.hour, now.minute) < (15, 30)
+    return is_open, now
+
+
+def window_ret(df, n):
+    n = min(n, len(df) - 1)
+    return (df.iloc[-1] / df.iloc[-1 - n] - 1) * 100
 
 
 def rsi(series, n=14):
@@ -386,772 +378,1088 @@ def rsi(series, n=14):
     return 100 - 100 / (1 + up / dn.replace(0, np.nan))
 
 
-def ohlc(sym):
-    c = ss.prices[sym]
-    rng = np.random.default_rng(abs(hash(sym)) % 2**32)
-    o = c.shift(1).fillna(c.iloc[0]) * (1 + rng.normal(0, 0.003, len(c)))
-    hi = np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.006, len(c))))
-    lo = np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.006, len(c))))
-    return pd.DataFrame({"Open": o, "High": hi, "Low": lo, "Close": c})
-
-
-def window_ret(df, n):
-    n = min(n, len(df) - 1)
-    return (df.iloc[-1] / df.iloc[-1 - n] - 1) * 100
+def div_yield(i):
+    v = i.get("trailingAnnualDividendYield")
+    if v is None and i.get("dividendYield") is not None:
+        v = i["dividendYield"] / 100        # Yahoo now reports dividendYield in percent
+    return v
 
 
 # ----------------------------------------------------------------------------
-# 4. SIDEBAR NAVIGATION
+# 4. VIRTUAL ACCOUNT (saved to disk)
 # ----------------------------------------------------------------------------
-PAGES = ["🏠 Trading Desk", "📊 Sector Analysis", "📈 Market Trends", "🌍 Global News → India",
-         "💎 Alternative Investments", "🧩 Portfolio Builder", "🏖️ Retirement Planner",
-         "🛡️ Conservative Risk Map", "ℹ️ About & Disclaimer"]
+DATA_DIR = Path.cwd() / "bluewave_accounts"
+PROFILES = ["Very conservative", "Conservative", "Moderate", "Growth", "Aggressive"]
+LIMITS = {"Very conservative": (5, 20), "Conservative": (8, 25), "Moderate": (10, 30),
+          "Growth": (15, 35), "Aggressive": (20, 40)}        # max % per stock, per sector
+ss = st.session_state
+
+
+def new_account(capital=10_00_000.0):
+    return dict(cash=float(capital), start=float(capital), holdings={}, txns=[], realized=0.0,
+                orders=[], profile=None, watch=["^NSEI", "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS"],
+                created=datetime.now().isoformat(timespec="seconds"))
+
+
+def acct_file(name):
+    return DATA_DIR / f"{re.sub(r'[^a-z0-9_-]', '_', name.strip().lower()) or 'demo'}.json"
+
+
+def load_account(name):
+    f = acct_file(name)
+    if f.exists():
+        try:
+            return json.loads(f.read_text())
+        except Exception:
+            pass
+    return new_account()
+
+
+def save_account():
+    try:
+        DATA_DIR.mkdir(exist_ok=True)
+        acct_file(ss.acct_name).write_text(json.dumps(ss.acct, default=str, indent=1))
+    except Exception as e:
+        st.toast(f"Could not save account: {e}")
+
+
+def profile():
+    return ss.acct.get("profile") or "Conservative"
+
+
+def charges(value_inr):
+    """Approx. delivery charges: brokerage + STT + exchange + GST + stamp duty (~0.12%)."""
+    return round(value_inr * 0.0012, 2)
+
+
+def name_of(sym):
+    if sym in NIFTY50:
+        return NIFTY50[sym][0]
+    return nse_equity_list().get(sym) or info(sym).get("shortName") or sym
+
+
+def sector_of(sym):
+    if sym in NIFTY50:
+        return NIFTY50[sym][1]
+    return info(sym).get("sector") or "Other"
+
+
+def execute(sym, side, qty, price, currency, note="Market order"):
+    A = ss.acct
+    rate = fx_inr(currency)
+    if not np.isfinite(rate):
+        return False, f"No live FX rate for {currency}."
+    value = qty * price * rate
+    fee = charges(value)
+    if side == "BUY":
+        if value + fee > A["cash"]:
+            return False, f"Not enough virtual cash. Need {inr(value + fee)}, have {inr(A['cash'])}."
+        h = A["holdings"].get(sym, {"qty": 0, "avg_inr": 0.0, "currency": currency, "sl": None,
+                                    "name": name_of(sym), "sector": sector_of(sym)})
+        h["avg_inr"] = (h["qty"] * h["avg_inr"] + value + fee) / (h["qty"] + qty)
+        h["qty"] += qty
+        A["holdings"][sym] = h
+        A["cash"] -= value + fee
+        pnl = 0.0
+    else:
+        h = A["holdings"].get(sym)
+        if not h or h["qty"] < qty:
+            return False, "You do not hold that many shares."
+        pnl = value - fee - h["avg_inr"] * qty
+        A["realized"] += pnl
+        A["cash"] += value - fee
+        h["qty"] -= qty
+        if h["qty"] == 0:
+            del A["holdings"][sym]
+    A["txns"].append(dict(time=datetime.now().strftime("%Y-%m-%d %H:%M"), symbol=sym, side=side, qty=qty,
+                          price=round(price, 2), currency=currency, value_inr=round(value, 2),
+                          charges=fee, realized_pnl=round(pnl, 2), note=note))
+    save_account()
+    return True, f"{side} {qty} × {sym} @ {price:,.2f} {currency} done (charges {inr(fee, 2)})."
+
+
+def process_orders():
+    """Fill pending limit orders and stop-losses at live prices."""
+    A, msgs = ss.acct, []
+    for o in list(A["orders"]):
+        q = quote(o["symbol"])
+        if not q:
+            continue
+        hit = (o["side"] == "BUY" and q["last"] <= o["limit"]) or (o["side"] == "SELL" and q["last"] >= o["limit"])
+        if hit:
+            ok, m = execute(o["symbol"], o["side"], o["qty"], q["last"], q["currency"], note="Limit order")
+            A["orders"].remove(o)
+            msgs.append(m if ok else f"Limit order failed: {m}")
+    for sym, h in list(A["holdings"].items()):
+        if h.get("sl"):
+            q = quote(sym)
+            if q and q["last"] <= h["sl"]:
+                ok, m = execute(sym, "SELL", h["qty"], q["last"], q["currency"], note="Stop-loss")
+                msgs.append("Stop-loss triggered: " + m)
+    if msgs:
+        save_account()
+    return msgs
+
+
+def holdings_table():
+    rows = []
+    for s, h in ss.acct["holdings"].items():
+        q = quote(s)
+        last = q["last"] if q else np.nan
+        val = h["qty"] * last * fx_inr(h["currency"])
+        rows.append(dict(Symbol=s, Name=h.get("name", s), Sector=h.get("sector", "Other"), Qty=h["qty"],
+                         **{"Avg cost ₹": round(h["avg_inr"], 2), "LTP": round(last, 2), "Cur": h["currency"],
+                            "Day %": round(q["chg"], 2) if q else np.nan, "Value ₹": round(val),
+                            "P&L ₹": round(val - h["avg_inr"] * h["qty"]),
+                            "P&L %": round((val / (h["avg_inr"] * h["qty"]) - 1) * 100, 2),
+                            "Stop-loss": h.get("sl")}))
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------
+# 5. NAVIGATION
+# ----------------------------------------------------------------------------
+PAGES = ["🏠 Home", "💹 Trading Desk", "🧭 Portfolio Advisor", "📊 Sector Analysis", "📈 Market Trends",
+         "🌍 Global News → India", "💎 Alternative Investments", "🏖️ Retirement Planner",
+         "🛡️ Risk Map", "ℹ️ About"]
+if "nav" not in ss:
+    ss.nav = PAGES[0]
+
+
+def go_to(p):
+    ss.nav = p
+
+
 with st.sidebar:
-    st.markdown("## 🌊 BlueWave Markets")
-    st.caption("Virtual trading & planning simulator")
-    page = st.radio("Navigate", PAGES, label_visibility="collapsed")
+    st.markdown("## 🌊 BlueWave")
+    name = st.text_input("Investor name (your virtual account)", value=ss.get("acct_name", "demo"))
+    if ss.get("acct_name") != name:
+        ss.acct_name = name
+        ss.acct = load_account(name)
+    page = st.radio("Navigate", PAGES, key="nav", label_visibility="collapsed")
     st.divider()
-    st.markdown(f"**Sim date:** {ss.prices.index[-1]:%d %b %Y}")
-    idx = sim50(ss.prices)
-    st.markdown(f"**SIM-50:** {idx.iloc[-1]:,.0f} ({(idx.iloc[-1]/idx.iloc[-2]-1)*100:+.2f}%)")
-    c1, c2 = st.columns(2)
-    if c1.button("▶ 1 day"):
-        step_market(1)
+    is_open, now = market_status()
+    st.markdown(f"**NSE:** {'🟢 Open' if is_open else '🔴 Closed'} · {now:%d %b %H:%M} IST")
+    st.markdown(f"**Cash:** {short_inr(ss.acct['cash'])}")
+    st.markdown(f"**Risk profile:** {profile()}")
+    if st.button("🔄 Refresh live data"):
+        st.cache_data.clear()
         st.rerun()
-    if c2.button("⏩ 5 days"):
-        step_market(5)
-        st.rerun()
-    st.caption("Prices are simulated, not live exchange data.")
+    st.caption("Live data: Yahoo Finance (may be delayed a few minutes).")
+
+for m in process_orders():
+    st.toast(m)
+
+
+def market_strip(auto=True):
+    @st.fragment(run_every=30 if auto else None)
+    def _strip():
+        cols = st.columns(len(INDICES))
+        for c, (lbl, t) in zip(cols, INDICES.items()):
+            q = quote(t)
+            if q:
+                v = q["last"]
+                c.metric(lbl, f"{v:,.0f}" if v >= 1000 else f"{v:,.2f}", f"{q['chg']:+.2f}%")
+            else:
+                c.metric(lbl, "—")
+    _strip()
 
 
 # ----------------------------------------------------------------------------
-# 5. PAGES
+# 6. PAGES
 # ----------------------------------------------------------------------------
+def page_home():
+    banner("Welcome to BlueWave", "Virtual trading with live market data, portfolio advice by risk profile, "
+           "and planning tools - all in one place.")
+    st.subheader("Our team")
+    cols = st.columns(3)
+    for i, m in enumerate(TEAM):
+        cols[i % 3].markdown(f'<div class="bw-member">👤 {m}</div><br>', unsafe_allow_html=True)
+    st.subheader("Live market")
+    market_strip()
+    st.subheader("Explore the app")
+    desc = {
+        "💹 Trading Desk": "Buy and sell any Yahoo-listed stock with virtual money at live prices. Company profile and key ratios.",
+        "🧭 Portfolio Advisor": "Answer 7 questions. Get a portfolio built for your risk profile and invest it in one click.",
+        "📊 Sector Analysis": "Live NSE sector indices: returns, ranking, risk vs return.",
+        "📈 Market Trends": "Theme momentum, trend scanner and technical indicators.",
+        "🌍 Global News → India": "Live world news and how global markets move Indian sectors.",
+        "💎 Alternative Investments": "Gold, REITs, InvITs, G-Secs and more - with live prices.",
+        "🏖️ Retirement Planner": "Corpus needed, SIP required and a fixed-income plan.",
+        "🛡️ Risk Map": "Risk register, portfolio health checks and stress tests.",
+        "ℹ️ About": "Data sources, limits and disclaimer.",
+    }
+    cols = st.columns(3)
+    for i, (p, d) in enumerate(desc.items()):
+        with cols[i % 3]:
+            card(f"<b>{p}</b><br><small>{d}</small>")
+            st.button(f"Open {p.split(' ', 1)[1]}", key=f"go_{i}", on_click=go_to, args=(p,), width="stretch")
+
+
+def ratio_rows(i):
+    """Key investor ratios with plain-English meaning and a conservative check."""
+    spec = [
+        ("Valuation", "P/E (trailing)", "trailingPE", "x", "Price paid for ₹1 of last year's profit. Lower = cheaper.", lambda v: 0 < v < 25),
+        ("Valuation", "P/E (forward)", "forwardPE", "x", "Same, using next year's expected profit.", lambda v: 0 < v < 22),
+        ("Valuation", "Price / Book", "priceToBook", "x", "Price vs net assets. Below 3-4 is moderate for most sectors.", lambda v: 0 < v < 4),
+        ("Valuation", "EV / EBITDA", "enterpriseToEbitda", "x", "Whole-company value vs operating cash profit. Below 15-18 is fair.", lambda v: 0 < v < 18),
+        ("Valuation", "Price / Sales", "priceToSalesTrailing12Months", "x", "Price vs yearly revenue.", lambda v: v < 5),
+        ("Profitability", "Return on equity (ROE)", "returnOnEquity", "%", "Profit earned on shareholders' money. Above 15% is strong.", lambda v: v > 0.15),
+        ("Profitability", "Return on assets (ROA)", "returnOnAssets", "%", "Profit on all assets. Above 5% is good (banks: above 1%).", lambda v: v > 0.05),
+        ("Profitability", "Operating margin", "operatingMargins", "%", "Profit from core business per ₹100 of sales.", lambda v: v > 0.15),
+        ("Profitability", "Net profit margin", "profitMargins", "%", "Final profit per ₹100 of sales.", lambda v: v > 0.10),
+        ("Financial health", "Debt / Equity", "debtToEquity", "de", "Borrowing vs own capital. Below 1 is safer. (Not useful for banks.)", lambda v: v < 100),
+        ("Financial health", "Current ratio", "currentRatio", "x", "Short-term assets vs short-term bills. Above 1.2 is comfortable.", lambda v: v > 1.2),
+        ("Growth", "Revenue growth (YoY)", "revenueGrowth", "%", "Sales growth vs same quarter last year.", lambda v: v > 0.08),
+        ("Growth", "Earnings growth (YoY)", "earningsGrowth", "%", "Profit growth vs same quarter last year.", lambda v: v > 0.08),
+        ("Dividends", "Dividend yield", "_divy", "%", "Yearly cash dividend as % of price.", lambda v: v > 0.01),
+        ("Dividends", "Payout ratio", "payoutRatio", "%", "Share of profit paid out. 20-70% is healthy.", lambda v: 0.2 <= v <= 0.7),
+        ("Risk", "Beta", "beta", "x", "Movement vs market. Below 1 = less volatile than market.", lambda v: v < 1),
+    ]
+    rows = []
+    for grp, label, key, unit, meaning, ok in spec:
+        v = div_yield(i) if key == "_divy" else i.get(key)
+        if v is None or (isinstance(v, float) and not np.isfinite(v)):
+            rows.append([grp, label, "n/a", meaning, ""])
+            continue
+        txt = f"{v*100:.1f}%" if unit == "%" else f"{v/100:.2f}" if unit == "de" else f"{v:.2f}"
+        rows.append([grp, label, txt, meaning, "✅" if ok(v) else "⚠️"])
+    return pd.DataFrame(rows, columns=["Group", "Ratio", "Value", "What it means", "Conservative check"])
+
+
+def company_panel(sym):
+    i = info(sym)
+    if not i:
+        st.info("Company details are not available from Yahoo for this symbol.")
+        return
+    st.subheader(f"About {i.get('longName') or i.get('shortName') or sym}")
+    c1, c2 = st.columns([3, 2])
+    with c1:
+        st.markdown(tags([x for x in [i.get("sector"), i.get("industry"), i.get("country"),
+                                      i.get("exchange"), i.get("currency")] if x]), unsafe_allow_html=True)
+        st.write(i.get("longBusinessSummary") or "No description available.")
+        if i.get("website"):
+            st.markdown(f"Website: [{i['website']}]({i['website']})")
+    with c2:
+        cur = i.get("currency", "")
+        facts = {
+            "Market cap": (short_inr(i["marketCap"] * fx_inr(cur)) if i.get("marketCap") else "n/a"),
+            "52-week range": f"{i.get('fiftyTwoWeekLow', 'n/a')} - {i.get('fiftyTwoWeekHigh', 'n/a')} {cur}",
+            "EPS (trailing)": i.get("trailingEps", "n/a"),
+            "Book value / share": i.get("bookValue", "n/a"),
+            "Analyst target (mean)": i.get("targetMeanPrice", "n/a"),
+            "Analyst view": str(i.get("recommendationKey", "n/a")).replace("_", " ").title(),
+            "Employees": f"{i['fullTimeEmployees']:,}" if i.get("fullTimeEmployees") else "n/a",
+        }
+        st.dataframe(pd.DataFrame(facts.items(), columns=["Fact", "Value"]).astype(str), hide_index=True, width="stretch")
+    rr = ratio_rows(i)
+    st.markdown("**Key ratios for investors**")
+    st.dataframe(rr, hide_index=True, width="stretch")
+    rated = rr[rr["Conservative check"] != ""]
+    if len(rated):
+        share = (rated["Conservative check"] == "✅").mean()
+        verdict = "Strong" if share >= 0.7 else "Mixed" if share >= 0.45 else "Weak"
+        st.markdown(f"**Conservative scorecard:** {verdict} - passes {int(share*len(rated))} of {len(rated)} checks. "
+                    "Use this to shortlist, then read the annual report.")
+    q = quarterly(sym)
+    if not q.empty:
+        f = go.Figure([go.Bar(x=q.index.astype(str), y=q[c] / 1e7 * (fx_inr(cur) if cur != "INR" else 1), name=c,
+                              marker_color=col) for c, col in zip(q.columns, [ROYAL, SKY])])
+        f.update_layout(title="Quarterly results (₹ crore)", barmode="group")
+        show(f, 320)
+    nws = news(sym)
+    if nws:
+        st.markdown("**Latest news**")
+        for n in nws[:6]:
+            st.markdown(f"- [{n['title']}]({n['link']}) · *{n['publisher']} {n['date']}*")
+
+
 def page_trading():
-    banner("Trading Desk", "Practise buying and selling with ₹10 lakh of virtual money. Conservative guardrails are on.")
-    pv = portfolio_value()
-    invested = sum(h["qty"] * h["avg"] for h in ss.holdings.values())
-    total = ss.cash + pv
+    banner("Trading Desk", f"Trade with virtual money at live Yahoo Finance prices. Guardrails follow your "
+           f"risk profile: {profile()} (max {LIMITS[profile()][0]}% per stock, {LIMITS[profile()][1]}% per sector).")
+    A = ss.acct
+    auto = st.toggle("Auto-refresh live prices every 30 s", value=True)
+    market_strip(auto)
+    is_open, _ = market_status()
+    if not is_open:
+        st.info("NSE is closed now. Market orders fill at the last traded price; limit orders wait for live prices.")
+
+    hdf = holdings_table()
+    pv = float(hdf["Value ₹"].sum()) if len(hdf) else 0.0
+    invested = float((hdf["Avg cost ₹"] * hdf["Qty"]).sum()) if len(hdf) else 0.0
+    total = A["cash"] + pv
     m = st.columns(5)
-    m[0].metric("Total value", short_inr(total), f"{(total/10_00_000-1)*100:+.2f}% since start")
-    m[1].metric("Cash", short_inr(ss.cash), f"{ss.cash/total*100:.0f}% of total")
+    m[0].metric("Total value", short_inr(total), f"{(total/A['start']-1)*100:+.2f}% since start")
+    m[1].metric("Cash", short_inr(A["cash"]))
     m[2].metric("Holdings", short_inr(pv))
     m[3].metric("Unrealised P&L", short_inr(pv - invested))
-    m[4].metric("Realised P&L", short_inr(ss.realized))
-    for a in ss.alerts[-3:]:
-        st.warning(a)
+    m[4].metric("Realised P&L", short_inr(A["realized"]))
 
+    st.subheader("Find a company")
+    t1, t2 = st.tabs(["Indian stocks (NSE list)", "Search all of Yahoo Finance"])
+    with t1:
+        full = nse_equity_list()
+        universe = {**{k: v[0] for k, v in NIFTY50.items()}, **full}
+        if not full:
+            st.caption("Full NSE list not reachable right now - showing Nifty 50. Use the search tab for any other company.")
+        opts = list(universe)
+        cur = ss.get("sel", "RELIANCE.NS")
+        st.selectbox(f"Choose from {len(opts):,} companies (type to search)", opts,
+                     index=opts.index(cur) if cur in opts else 0, key="pick",
+                     format_func=lambda s: f"{universe[s]} ({s})",
+                     on_change=lambda: ss.update(sel=ss.pick))
+    with t2:
+        qtxt = st.text_input("Company name or ticker (e.g. Apple, Tata Power, 500325.BO, MSFT)")
+        if qtxt:
+            res = search(qtxt)
+            if res:
+                labels = [f"{r['name']} · {r['symbol']} · {r['exchange']} · {r['type']}" for r in res]
+                k = st.radio("Results", range(len(res)), format_func=lambda j: labels[j])
+                if st.button("Select from search"):
+                    ss.sel = res[k]["symbol"]
+            else:
+                st.warning("No match on Yahoo Finance.")
+    sym = ss.get("sel", "RELIANCE.NS")
+
+    q = quote(sym)
+    if not q:
+        st.error(f"No live price for {sym} from Yahoo Finance. Try another symbol.")
+        return
     left, right = st.columns([1, 2])
     with left:
         st.subheader("Order ticket")
-        sym = st.selectbox("Stock", SYMBOLS, format_func=lambda s: f"{s} - {UDF.loc[s,'name']}")
-        price = ltp(sym)
-        st.markdown(f"**LTP:** {inr(price, 2)} &nbsp; <span class='bw-tag'>{UDF.loc[sym,'sector']}</span>",
-                    unsafe_allow_html=True)
+        st.markdown(f"**{name_of(sym)}** ({sym})")
+        st.metric("Live price", f"{q['last']:,.2f} {q['currency']}", f"{q['chg']:+.2f}% today")
+        rate = fx_inr(q["currency"])
+        if q["currency"] != "INR":
+            st.caption(f"1 {q['currency']} = ₹{rate:,.2f} (live). Value is converted to ₹ from your wallet.")
         side = st.radio("Side", ["BUY", "SELL"], horizontal=True)
-        qty = st.number_input("Quantity", min_value=1, value=1, step=1)
-        value = qty * price
+        otype = st.radio("Order type", ["Market", "Limit"], horizontal=True)
+        mode = st.radio("Enter", ["Quantity", "Amount (₹)"], horizontal=True)
+        if mode == "Quantity":
+            qty = int(st.number_input("Quantity", min_value=1, value=1, step=1))
+        else:
+            amt = st.number_input("Amount ₹", min_value=100.0, value=10_000.0, step=1000.0)
+            qty = int(amt // (q["last"] * rate)) if rate else 0
+            st.caption(f"= {qty} shares")
+        limit = None
+        if otype == "Limit":
+            limit = st.number_input(f"Limit price ({q['currency']})", min_value=0.01, value=round(q["last"], 2))
+        sl_pct = st.slider("Stop-loss below buy price (%)", 0, 25, 8 if profile() in PROFILES[:2] else 10,
+                           help="0 = none. Sells automatically if the live price falls this much.")
+        value = qty * (limit or q["last"]) * rate
         st.caption(f"Order value {inr(value)} · est. charges {inr(charges(value), 2)}")
-        sl_pct = st.slider("Stop-loss below avg cost (%)", 0, 25, 8,
-                           help="0 = no stop-loss. Conservative traders use 5-10%.")
         ack = True
-        if side == "BUY":
-            post_w = (ss.holdings.get(sym, {"qty": 0})["qty"] * price + value) / total * 100
-            sec_val = sum(h["qty"] * ltp(s) for s, h in ss.holdings.items()
-                          if UDF.loc[s, "sector"] == UDF.loc[sym, "sector"]) + value
-            sec_w = sec_val / total * 100
-            if post_w > 10 or sec_w > 30:
-                st.error(f"Guardrail: after this trade {sym} = {post_w:.1f}% of portfolio "
-                         f"(limit 10%) and its sector = {sec_w:.1f}% (limit 30%).")
-                ack = st.checkbox("I understand this breaks the conservative limits")
-        if st.button(f"Place {side} order", disabled=not ack, width="stretch"):
-            ok, msg = execute(sym, side, int(qty), price)
-            if ok and side == "BUY" and sl_pct:
-                ss.holdings[sym]["sl"] = ss.holdings[sym]["avg"] * (1 - sl_pct / 100)
-            (st.success if ok else st.error)(msg)
-
+        if side == "BUY" and qty > 0:
+            smax, secmax = LIMITS[profile()]
+            held = hdf.loc[hdf.Symbol == sym, "Value ₹"].sum() if len(hdf) else 0
+            sec = sector_of(sym)
+            sec_held = hdf.loc[hdf.Sector == sec, "Value ₹"].sum() if len(hdf) else 0
+            w_stock, w_sec = (held + value) / total * 100, (sec_held + value) / total * 100
+            beta = info(sym).get("beta")
+            if w_stock > smax or w_sec > secmax:
+                st.error(f"Guardrail: {sym} would be {w_stock:.1f}% of portfolio (limit {smax}%), "
+                         f"{sec} sector {w_sec:.1f}% (limit {secmax}%).")
+                ack = st.checkbox("I understand this breaks my risk limits")
+            if beta and beta > 1.2 and profile() in PROFILES[:2]:
+                st.warning(f"Beta {beta:.2f}: this stock moves more than the market - unusual for a {profile().lower()} investor.")
+        if st.button(f"Place {otype.lower()} {side} order", disabled=not ack or qty < 1, width="stretch"):
+            if otype == "Market":
+                ok, msg = execute(sym, side, qty, q["last"], q["currency"])
+                if ok and side == "BUY" and sl_pct:
+                    ss.acct["holdings"][sym]["sl"] = round(q["last"] * (1 - sl_pct / 100), 2)
+                    save_account()
+                (st.success if ok else st.error)(msg)
+            else:
+                A["orders"].append(dict(id=datetime.now().strftime("%H%M%S%f"), symbol=sym, side=side,
+                                        qty=qty, limit=limit, created=datetime.now().strftime("%Y-%m-%d %H:%M")))
+                save_account()
+                st.success(f"Limit {side} {qty} {sym} @ {limit} placed. It fills when the live price reaches it.")
     with right:
-        d = ohlc(sym).iloc[-120:]
-        fig = go.Figure(go.Candlestick(x=d.index, open=d.Open, high=d.High, low=d.Low, close=d.Close,
-                                       increasing_line_color=ROYAL, decreasing_line_color=NEG, name=sym))
-        full = ss.prices[sym]
-        for n, col in [(20, SKY), (50, NAVY)]:
-            fig.add_scatter(x=d.index, y=full.rolling(n).mean().loc[d.index], name=f"{n}-DMA",
-                            line=dict(color=col, width=1.6))
-        fig.update_layout(title=f"{sym} · last 120 sessions (simulated)", xaxis_rangeslider_visible=False)
-        show(fig, 420)
+        per = st.radio("Period", ["1D", "5D", "1M", "6M", "1Y", "5Y"], index=4, horizontal=True)
+        p, iv = {"1D": ("1d", "5m"), "5D": ("5d", "15m"), "1M": ("1mo", "1d"), "6M": ("6mo", "1d"),
+                 "1Y": ("1y", "1d"), "5Y": ("5y", "1wk")}[per]
+        d = history(sym, p, iv)
+        if d.empty:
+            st.warning("No chart data from Yahoo.")
+        else:
+            f = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22], vertical_spacing=0.03)
+            f.add_candlestick(x=d.index, open=d.Open, high=d.High, low=d.Low, close=d.Close, name=sym,
+                              increasing_line_color=ROYAL, decreasing_line_color=NEG, row=1, col=1)
+            if iv in ("1d", "1wk"):
+                for n, col in [(20, SKY), (50, NAVY)]:
+                    f.add_scatter(x=d.index, y=d.Close.rolling(n).mean(), name=f"{n}-period avg",
+                                  line=dict(color=col, width=1.4), row=1, col=1)
+            f.add_bar(x=d.index, y=d.Volume, marker_color=ICE, name="Volume", row=2, col=1)
+            f.update_layout(title=f"{sym} · {per} (live from Yahoo)", xaxis_rangeslider_visible=False,
+                            showlegend=False)
+            show(f, 470)
 
-    st.subheader("Your holdings")
-    if ss.holdings:
-        rows = []
-        for s, h in ss.holdings.items():
-            cur = ltp(s)
-            rows.append(dict(Symbol=s, Sector=UDF.loc[s, "sector"], Qty=h["qty"], **{
-                "Avg cost": round(h["avg"], 2), "LTP": round(cur, 2), "Value": round(h["qty"] * cur),
-                "P&L": round((cur - h["avg"]) * h["qty"]), "P&L %": round((cur / h["avg"] - 1) * 100, 2),
-                "Weight %": round(h["qty"] * cur / total * 100, 1),
-                "Stop-loss": round(h["sl"], 2) if h.get("sl") else None}))
-        hdf = pd.DataFrame(rows)
+    st.subheader("Your holdings (live)")
+    if len(hdf):
         c1, c2 = st.columns([2, 1])
         c1.dataframe(hdf, hide_index=True, width="stretch")
-        sec = hdf.groupby("Sector")["Value"].sum().reset_index()
-        sec.loc[len(sec)] = ["Cash", ss.cash]
-        f = px.pie(sec, names="Sector", values="Value", hole=0.55, title="Allocation incl. cash")
+        sec = hdf.groupby("Sector")["Value ₹"].sum().reset_index()
+        sec.loc[len(sec)] = ["Cash", A["cash"]]
         with c2:
-            show(f, 320)
+            show(px.pie(sec, names="Sector", values="Value ₹", hole=0.55, title="Allocation incl. cash"), 330)
+        sell_sym = st.selectbox("Quick sell all of", hdf.Symbol)
+        if st.button("Sell entire position"):
+            qq = quote(sell_sym)
+            ok, msg = execute(sell_sym, "SELL", int(A["holdings"][sell_sym]["qty"]), qq["last"], qq["currency"])
+            (st.success if ok else st.error)(msg)
+            st.rerun()
     else:
-        st.info("No holdings yet. Place a BUY order, then use ▶ in the sidebar to move the market forward.")
+        st.info("No holdings yet. Place a BUY order above, or use Portfolio Advisor to invest a full plan.")
+    if A["orders"]:
+        st.subheader("Open limit orders")
+        st.dataframe(pd.DataFrame(A["orders"]), hide_index=True, width="stretch")
+        if st.button("Cancel all open orders"):
+            A["orders"] = []
+            save_account()
+            st.rerun()
+    if A["txns"]:
+        with st.expander("Transaction history"):
+            st.dataframe(pd.DataFrame(A["txns"][::-1]), hide_index=True, width="stretch")
+    with st.expander("Reset virtual account"):
+        cap = st.number_input("Starting virtual capital (₹)", 10_000, 10_00_00_000, 10_00_000, step=50_000)
+        if st.button("Reset account"):
+            ss.acct = new_account(cap)
+            save_account()
+            st.rerun()
 
-    c1, c2 = st.columns(2)
-    with c1:
-        st.subheader("Today's movers")
-        chg = ((ss.prices.iloc[-1] / ss.prices.iloc[-2] - 1) * 100).sort_values()
-        mv = pd.concat([chg.head(5), chg.tail(5)])
-        f = go.Figure(go.Bar(x=mv.values, y=mv.index, orientation="h",
-                             marker_color=[NEG if v < 0 else ROYAL for v in mv.values]))
-        f.update_layout(xaxis_title="% change")
-        show(f, 330)
-    with c2:
-        st.subheader("Transactions")
-        if ss.txns:
-            st.dataframe(pd.DataFrame(ss.txns[::-1]), hide_index=True, width="stretch", height=330)
-        else:
-            st.caption("No trades yet.")
-    if st.button("Reset virtual account"):
-        for k in ["prices", "gz", "cash", "holdings", "txns", "realized", "alerts", "step"]:
-            ss.pop(k, None)
-        st.rerun()
+    st.divider()
+    company_panel(sym)
 
 
+# ---------------------------- Portfolio Advisor -----------------------------
+QUIZ = [
+    ("Your age", ["Under 30", "30-40", "41-50", "51-60", "Above 60"], [4, 3, 2, 1, 0]),
+    ("When will you need most of this money?", ["Within 1 year", "1-3 years", "3-5 years", "5-10 years", "10+ years"], [0, 1, 2, 3, 4]),
+    ("Your income is", ["Irregular / none", "Somewhat stable", "Stable salary or pension", "Stable and growing"], [0, 1, 3, 4]),
+    ("If your portfolio fell 20% in a month, you would", ["Sell everything", "Sell some", "Wait", "Buy more"], [0, 1, 3, 4]),
+    ("Your investing experience", ["None", "FDs / PPF only", "Mutual funds", "Stocks for 3+ years"], [0, 1, 2, 4]),
+    ("Do you have 6 months of expenses saved as an emergency fund?", ["No", "Partly", "Yes"], [0, 1, 3]),
+    ("Main goal", ["Protect my money", "Regular income", "Balanced growth", "Maximum growth"], [0, 1, 3, 4]),
+]
+ALLOC = {  # equity / debt / gold / international / REIT / cash  (%)
+    "Very conservative": [15, 55, 10, 0, 5, 15],
+    "Conservative": [30, 45, 10, 5, 5, 5],
+    "Moderate": [50, 30, 8, 7, 5, 0],
+    "Growth": [65, 17, 7, 8, 3, 0],
+    "Aggressive": [80, 5, 5, 10, 0, 0],
+}
+CLASSES = ["Equity", "Debt", "Gold", "International", "REIT", "Cash"]
+VEHICLE = {"Debt": "GILT5YBEES.NS", "Gold": "GOLDBEES.NS", "International": "MON100.NS",
+           "REIT": "EMBASSY.NS", "Cash": "LIQUIDBEES.NS"}
+STOCK_SHARE = {"Very conservative": 0.0, "Conservative": 0.3, "Moderate": 0.4, "Growth": 0.5, "Aggressive": 0.6}
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def screen_nifty50():
+    """Score Nifty 50 stocks on live Yahoo fundamentals + 1-year volatility."""
+    syms = list(NIFTY50)
+    inf = infos(syms)
+    px_ = closes(tuple(syms), "1y")
+    vol = px_.pct_change().std() * np.sqrt(252) if not px_.empty else pd.Series(dtype=float)
+    rows = []
+    for s in syms:
+        i = inf.get(s, {})
+        rows.append(dict(symbol=s, name=NIFTY50[s][0], sector=NIFTY50[s][1], beta=i.get("beta"),
+                         roe=i.get("returnOnEquity"), de=i.get("debtToEquity"), pe=i.get("trailingPE"),
+                         dy=div_yield(i), margin=i.get("profitMargins"), egrowth=i.get("earningsGrowth"),
+                         rgrowth=i.get("revenueGrowth"), vol=vol.get(s, np.nan)))
+    return pd.DataFrame(rows)
+
+
+def score_stocks(df, prof):
+    d = df.copy()
+    safe = (d.beta.fillna(1) < 0.9).astype(int) + (d.roe.fillna(0) > 0.15).astype(int) \
+        + ((d.de.fillna(50) < 60) | d.sector.isin(["Banking", "Financials"])).astype(int) \
+        + (d.dy.fillna(0) > 0.01).astype(int) + (d.pe.fillna(99).between(0, 35)).astype(int) \
+        + (d.vol.fillna(0.3) < 0.25).astype(int)
+    growth = (d.egrowth.fillna(0) > 0.10).astype(int) + (d.rgrowth.fillna(0) > 0.10).astype(int) \
+        + (d.roe.fillna(0) > 0.18).astype(int) + (d.margin.fillna(0) > 0.12).astype(int)
+    wg = {"Very conservative": 0.0, "Conservative": 0.2, "Moderate": 0.5, "Growth": 0.8, "Aggressive": 1.0}[prof]
+    d["score"] = (1 - wg) * safe / 6 * 10 + wg * growth / 4 * 10
+    d = d.sort_values("score", ascending=False)
+    picks, per_sec = [], {}
+    for _, r in d.iterrows():           # max 2 stocks per sector for diversification
+        if per_sec.get(r.sector, 0) < 2:
+            picks.append(r)
+            per_sec[r.sector] = per_sec.get(r.sector, 0) + 1
+        if len(picks) == 8:
+            break
+    return pd.DataFrame(picks)
+
+
+def page_advisor():
+    banner("Portfolio Advisor", "Answer 7 questions. BlueWave builds a portfolio for your risk profile using live "
+           "Yahoo data, then you can invest it with virtual money.")
+    score = 0
+    with st.form("quiz"):
+        cols = st.columns(2)
+        for k, (qn, opts, pts) in enumerate(QUIZ):
+            a = cols[k % 2].radio(qn, opts, index=min(2, len(opts) - 1), key=f"q{k}")
+            score += pts[opts.index(a)]
+        submitted = st.form_submit_button("Find my risk profile")
+    if submitted or ss.acct.get("profile"):
+        if submitted:
+            maxs = sum(max(p) for _, _, p in QUIZ)
+            pct = score / maxs
+            prof = PROFILES[min(4, int(pct * 5))]
+            if ss.get("q5") == "No":            # no emergency fund -> step down
+                prof = PROFILES[max(0, PROFILES.index(prof) - 1)]
+            ss.acct["profile"] = prof
+            save_account()
+        prof = ss.acct["profile"]
+        override = st.select_slider("Your risk profile (you can adjust it)", PROFILES, value=prof)
+        if override != prof:
+            ss.acct["profile"] = prof = override
+            save_account()
+        st.markdown(f"### Your profile: **{prof}**")
+        why = {
+            "Very conservative": "Capital safety first. Mostly government bonds, cash and gold; very little equity.",
+            "Conservative": "Steady growth with low swings. Debt-heavy, with quality large-cap equity.",
+            "Moderate": "Balance of growth and stability. Equity and debt roughly balanced.",
+            "Growth": "Long horizon, can handle swings. Equity-led with some debt cushion.",
+            "Aggressive": "Long horizon and high tolerance for loss. Mostly equity.",
+        }[prof]
+        st.write(why)
+        if ss.get("q5") in ("No", "Partly"):
+            st.warning("First build a 6-month emergency fund in a savings account or liquid fund. "
+                       "We moved you one step more conservative.")
+
+        alloc = dict(zip(CLASSES, ALLOC[prof]))
+        amount = st.number_input("Amount to invest from your virtual cash (₹)", 10_000.0,
+                                 max(10_000.0, float(ss.acct["cash"])), min(5_00_000.0, max(10_000.0, float(ss.acct["cash"]))),
+                                 step=10_000.0)
+        with st.spinner("Screening Nifty 50 on live fundamentals (first time takes ~30 s)..."):
+            scr = screen_nifty50()
+        picks = score_stocks(scr, prof)
+        eq_stock = alloc["Equity"] * STOCK_SHARE[prof]
+        rows = []
+        if alloc["Equity"] - eq_stock > 0:
+            rows.append(("Equity", "NIFTYBEES.NS", "Nifty 50 ETF", alloc["Equity"] - eq_stock,
+                         "Low-cost core: 50 largest Indian companies"))
+        for _, r in picks.iterrows():
+            if eq_stock <= 0:
+                break
+            why_s = []
+            if r.beta is not None and r.beta < 0.9:
+                why_s.append(f"low beta {r.beta:.2f}")
+            if r.roe and r.roe > 0.15:
+                why_s.append(f"ROE {r.roe*100:.0f}%")
+            if r.dy and r.dy > 0.01:
+                why_s.append(f"dividend {r.dy*100:.1f}%")
+            if r.egrowth and r.egrowth > 0.1:
+                why_s.append(f"profit growth {r.egrowth*100:.0f}%")
+            rows.append(("Equity", r.symbol, r["name"], eq_stock / len(picks),
+                         f"Score {r.score:.1f}/10: " + (", ".join(why_s) or "balanced metrics")))
+        for c in ["Debt", "Gold", "International", "REIT", "Cash"]:
+            if alloc[c] > 0:
+                rows.append((c, VEHICLE[c], LISTED_ALTS.get(VEHICLE[c], VEHICLE[c]), alloc[c],
+                             {"Debt": "Government bonds: stability", "Gold": "Hedge against crises and rupee fall",
+                              "International": "US tech diversification", "REIT": "Rental income from offices",
+                              "Cash": "Liquidity for opportunities"}[c]))
+        plan = pd.DataFrame(rows, columns=["Class", "Symbol", "Instrument", "Weight %", "Why"])
+        live = [quote(s) for s in plan.Symbol]
+        plan["Live price"] = [q["last"] if q else np.nan for q in live]
+        plan["Amount ₹"] = plan["Weight %"] / 100 * amount
+        plan["Qty"] = (plan["Amount ₹"] // plan["Live price"]).fillna(0).astype(int)
+        hist = closes(tuple(plan.Symbol), "1y")
+        plan["1Y return %"] = [round(window_ret(hist[s].dropna(), 250), 1) if s in hist and hist[s].notna().sum() > 2
+                               else np.nan for s in plan.Symbol]
+
+        c1, c2 = st.columns([1, 2])
+        with c1:
+            f = go.Figure(go.Pie(labels=list(alloc), values=list(alloc.values()), hole=0.55,
+                                 marker=dict(colors=[ROYAL, NAVY, "#C9A227", AZURE, SKY, ICE])))
+            f.update_layout(title="Asset allocation")
+            show(f, 360)
+        with c2:
+            st.dataframe(plan.round(2), hide_index=True, width="stretch")
+            st.caption("Debt here uses a listed G-Sec ETF so it can be traded virtually. In real life, PPF, EPF and "
+                       "bank FDs also fill the debt part.")
+        if st.button(f"💹 Invest this plan with {short_inr(amount)} virtual money", width="stretch"):
+            done, fails = 0, []
+            for _, r in plan.iterrows():
+                q = quote(r.Symbol)
+                if r.Qty > 0 and q:
+                    ok, m = execute(r.Symbol, "BUY", int(r.Qty), q["last"], q["currency"], note=f"Advisor plan ({prof})")
+                    if ok:
+                        done += 1
+                        ss.acct["holdings"][r.Symbol]["sl"] = None if r.Class != "Equity" else round(q["last"] * 0.88, 2)
+                    else:
+                        fails.append(m)
+            save_account()
+            st.success(f"Bought {done} instruments. See them on the Trading Desk.")
+            for m in fails:
+                st.error(m)
+
+        st.subheader("What could this plan do? (based on 5 years of live history)")
+        hist5 = closes(tuple(plan.Symbol), "5y")
+        if not hist5.empty:
+            mret = hist5.resample("ME").last().pct_change().iloc[1:]
+            mret = mret.fillna(mret.mean()).fillna(0)
+            w = plan.groupby("Symbol")["Weight %"].sum().reindex(mret.columns).fillna(0).values / 100
+            port = mret.values @ w
+            c = st.columns(3)
+            years = c[0].slider("Years", 1, 30, 10)
+            sip = c[1].number_input("Monthly SIP added (₹)", 0, 10_00_000, 10_000, step=1000)
+            rng = np.random.default_rng(7)
+            sims = rng.choice(port, size=(1000, years * 12), replace=True)
+            vals = np.full(1000, amount)
+            path = [vals.copy()]
+            for mth in range(years * 12):
+                vals = vals * (1 + sims[:, mth]) + sip
+                if (mth + 1) % 12 == 0:
+                    path.append(vals.copy())
+            path = np.array(path)
+            pc = np.percentile(path, [10, 50, 90], axis=1)
+            x = list(range(years + 1))
+            f = go.Figure()
+            f.add_scatter(x=x, y=pc[2], line=dict(color=ICE), name="Good case (90th pct)")
+            f.add_scatter(x=x, y=pc[0], line=dict(color=ICE), fill="tonexty", fillcolor="rgba(86,168,245,.2)",
+                          name="Poor case (10th pct)")
+            f.add_scatter(x=x, y=pc[1], line=dict(color=ROYAL, width=3), name="Median")
+            f.update_layout(title="Projected value - resampled from real monthly returns", xaxis_title="Years", yaxis_title="₹")
+            show(f, 400)
+            c[2].metric("Median value", short_inr(pc[1][-1]), f"invested {short_inr(amount + sip*12*years)}", delta_color="off")
+            st.caption(f"Historical: average {port.mean()*1200:.1f}% a year, worst month {port.min()*100:.1f}%. "
+                       "Past returns do not guarantee future returns.")
+
+
+# ------------------------------- Other pages --------------------------------
 def page_sectors():
-    banner("Sector Analysis", "Relative strength, breadth, risk-return and drivers for 10 Indian sectors.")
-    si = sector_index(ss.prices)
-    wins = {"1W": 5, "1M": 21, "3M": 63, "6M": 126, "1Y": 250}
-    table = pd.DataFrame({k: window_ret(si, v) for k, v in wins.items()}).round(2)
+    banner("Sector Analysis", "Live NSE sector indices from Yahoo Finance.")
+    c = closes(tuple(SECTOR_IDX.values()) + ("^NSEI",), "1y")
+    if c.empty:
+        st.error("Could not load sector data from Yahoo.")
+        return
+    inv = {v: k for k, v in SECTOR_IDX.items()}
+    inv["^NSEI"] = "Nifty 50"
+    c = c.rename(columns=inv)
+    wins = {"1D": 1, "1W": 5, "1M": 21, "3M": 63, "6M": 126, "1Y": 250}
+    table = pd.DataFrame({k: window_ret(c, v) for k, v in wins.items()}).round(2)
     c1, c2 = st.columns([3, 2])
     with c1:
-        f = go.Figure(go.Heatmap(z=table.values, x=table.columns, y=table.index, colorscale="RdBu",
-                                 zmid=0, text=table.values, texttemplate="%{text:.1f}%"))
-        f.update_layout(title="Sector returns by period (%)")
-        show(f, 420)
+        f = go.Figure(go.Heatmap(z=table.values, x=table.columns, y=table.index, colorscale="RdBu", zmid=0,
+                                 texttemplate="%{z:.1f}%"))
+        f.update_layout(title="Sector returns (%)")
+        show(f, 470)
     with c2:
-        w = st.selectbox("Rank sectors by", list(wins), index=2)
+        w = st.selectbox("Rank by", list(wins), index=3)
         r = table[w].sort_values()
         f = go.Figure(go.Bar(x=r.values, y=r.index, orientation="h",
                              marker_color=[NEG if v < 0 else ROYAL for v in r.values]))
-        f.update_layout(title=f"{w} return ranking", xaxis_title="%")
-        show(f, 380)
-
-    sel = st.multiselect("Compare sector indices (rebased to 100)", SECTORS, default=["IT", "Banking", "FMCG", "Metals"])
+        f.update_layout(title=f"{w} ranking", xaxis_title="%")
+        show(f, 430)
+    sel = st.multiselect("Compare (rebased to 100)", list(c.columns), default=["Nifty 50", "Bank", "IT", "FMCG"])
     if sel:
-        bench = sim50(ss.prices) / sim50(ss.prices).iloc[0] * 100
-        f = go.Figure([go.Scatter(x=si.index, y=si[s], name=s) for s in sel])
-        f.add_scatter(x=bench.index, y=bench, name="SIM-50", line=dict(color=NAVY, dash="dash"))
-        show(f, 380)
-
-    c1, c2 = st.columns(2)
-    with c1:
-        rets = si.pct_change().dropna()
-        rr = pd.DataFrame({"Volatility %": rets.std() * np.sqrt(252) * 100, "6M return %": table["6M"]})
-        f = px.scatter(rr, x="Volatility %", y="6M return %", text=rr.index, title="Risk vs return")
-        f.update_traces(marker=dict(size=16, color=AZURE, line=dict(color=NAVY, width=1)), textposition="top center")
-        show(f, 400)
-    with c2:
-        tm = pd.DataFrame({"symbol": SYMBOLS, "sector": UDF.sector.values,
-                           "1M %": window_ret(ss.prices, 21).round(2).values, "size": 1})
-        f = px.treemap(tm, path=["sector", "symbol"], values="size", color="1M %",
-                       color_continuous_scale="RdBu", color_continuous_midpoint=0, title="1-month map")
-        show(f, 400)
-
-    above = (ss.prices.iloc[-1] > ss.prices.rolling(50).mean().iloc[-1])
-    breadth = above.groupby(UDF.sector).mean() * 100
-    st.subheader("Breadth and drivers")
-    for s in SECTORS:
-        d, r = SECTOR_NOTES[s]
-        r3m, br = table.loc[s, "3M"], breadth[s]
-        card(f"<b>{s}</b> &nbsp; {tags([f'3M {r3m:+.1f}%', f'{br:.0f}% stocks above 50-DMA'])}"
-             f"<br><small><b>Drivers:</b> {d}<br><b>Watch:</b> {r}</small>")
+        n = c[sel] / c[sel].bfill().iloc[0] * 100
+        show(px.line(n, title="Relative performance"), 380)
+    rets = c.pct_change().dropna()
+    rr = pd.DataFrame({"Volatility %": rets.std() * np.sqrt(252) * 100, "1Y return %": table["1Y"]})
+    f = px.scatter(rr, x="Volatility %", y="1Y return %", text=rr.index, title="Risk vs return (1 year)")
+    f.update_traces(marker=dict(size=15, color=AZURE), textposition="top center")
+    show(f, 420)
+    st.subheader("Nifty 50 stocks by sector (1-month return)")
+    n50 = closes(tuple(NIFTY50), "3mo")
+    if not n50.empty:
+        r1 = window_ret(n50, 21)
+        tm = pd.DataFrame({"symbol": r1.index, "sector": [NIFTY50[s][1] for s in r1.index],
+                           "1M %": r1.round(2).values, "size": 1})
+        show(px.treemap(tm, path=["sector", "symbol"], values="size", color="1M %",
+                        color_continuous_scale="RdBu", color_continuous_midpoint=0), 480)
 
 
 def page_trends():
-    banner("Upcoming Market Trends", "Structural themes, technical trend scanner and indicator deep-dive.")
-    t1, t2, t3 = st.tabs(["Structural themes", "Trend scanner", "Indicator deep-dive"])
-    si = sector_index(ss.prices)
+    banner("Market Trends", "Theme momentum, trend scanner and indicators - all on live data.")
+    t1, t2, t3 = st.tabs(["Theme momentum", "Trend scanner (Nifty 50)", "Indicator deep-dive"])
     with t1:
-        st.caption("Momentum score = average 3-month return of linked sectors in the simulator, scaled 0-100.")
-        r3 = window_ret(si, 63)
-        scores = []
-        for th in THEMES:
-            m = float(np.mean([r3[s] for s in th["sectors"]]))
-            scores.append(min(100, max(0, 50 + m * 3)))
-        f = go.Figure(go.Bar(x=scores, y=[t["name"] for t in THEMES], orientation="h",
-                             marker=dict(color=scores, colorscale="Blues", cmin=0, cmax=100)))
-        f.update_layout(title="Theme momentum (0-100)", xaxis_range=[0, 100])
-        show(f, 380)
-        cols = st.columns(2)
-        for i, th in enumerate(THEMES):
-            with cols[i % 2]:
-                card(f"<b>{th['name']}</b> {tags(th['sectors'] + [th['horizon']])}<br>"
-                     f"<small><b>Drivers:</b> {th['drivers']}<br><b>Risks:</b> {th['risks']}<br>"
-                     f"<b>Conservative way in:</b> {th['view']}</small>")
+        c = closes(tuple(SECTOR_IDX.values()), "1y").rename(columns={v: k for k, v in SECTOR_IDX.items()})
+        if c.empty:
+            st.error("No data.")
+        else:
+            r3 = window_ret(c, 63)
+            sc = [float(np.nanmean([r3.get(i, np.nan) for i in th["idx"]])) for th in THEMES]
+            f = go.Figure(go.Bar(x=sc, y=[t["name"] for t in THEMES], orientation="h",
+                                 marker_color=[NEG if v < 0 else ROYAL for v in sc]))
+            f.update_layout(title="3-month return of linked sector indices (%)")
+            show(f, 380)
+            for th, s in zip(THEMES, sc):
+                card(f"<b>{th['name']}</b> {tags(th['idx'] + [f'3M {s:+.1f}%'])}<br>"
+                     f"<small>Conservative way in: {th['view']}</small>")
     with t2:
-        p = ss.prices
-        rows = []
-        for s in SYMBOLS:
-            c = p[s].iloc[-1]
-            d50, d200 = p[s].rolling(50).mean().iloc[-1], p[s].rolling(200).mean().iloc[-1]
-            r = rsi(p[s]).iloc[-1]
-            hi52 = p[s].iloc[-250:].max()
-            trend = ("Strong uptrend" if c > d50 > d200 else "Downtrend" if c < d50 < d200 else "Sideways")
-            rows.append(dict(Symbol=s, Sector=UDF.loc[s, "sector"], Price=round(c, 2), Trend=trend,
-                             RSI=round(r, 1), **{"vs 50-DMA %": round((c / d50 - 1) * 100, 2),
-                                                 "vs 200-DMA %": round((c / d200 - 1) * 100, 2),
-                                                 "From 52w high %": round((c / hi52 - 1) * 100, 2)},
-                             Signal=("Overbought - wait" if r > 70 else "Oversold - research" if r < 30 else "Neutral")))
-        sc = pd.DataFrame(rows)
-        flt = st.multiselect("Filter trend", sc.Trend.unique().tolist(), default=sc.Trend.unique().tolist())
-        st.dataframe(sc[sc.Trend.isin(flt)], hide_index=True, width="stretch")
-        st.caption("Technical signals describe past prices only. A conservative investor uses them for timing "
-                   "entries into already-researched holdings, not for choosing what to buy.")
+        p = closes(tuple(NIFTY50), "1y")
+        if p.empty:
+            st.error("No data.")
+        else:
+            rows = []
+            for s in p.columns:
+                x = p[s].dropna()
+                if len(x) < 60:
+                    continue
+                cl, d50, d200 = x.iloc[-1], x.rolling(50).mean().iloc[-1], x.rolling(min(200, len(x))).mean().iloc[-1]
+                r = rsi(x).iloc[-1]
+                trend = "Uptrend" if cl > d50 > d200 else "Downtrend" if cl < d50 < d200 else "Sideways"
+                rows.append(dict(Symbol=s, Name=NIFTY50[s][0], Price=round(cl, 2), Trend=trend, RSI=round(r, 1),
+                                 **{"vs 50-DMA %": round((cl / d50 - 1) * 100, 2),
+                                    "vs 200-DMA %": round((cl / d200 - 1) * 100, 2),
+                                    "From 52w high %": round((cl / x.max() - 1) * 100, 2)},
+                                 Signal="Overbought - wait" if r > 70 else "Oversold - research" if r < 30 else "Neutral"))
+            sc = pd.DataFrame(rows)
+            flt = st.multiselect("Trend", sc.Trend.unique().tolist(), default=sc.Trend.unique().tolist())
+            st.dataframe(sc[sc.Trend.isin(flt)], hide_index=True, width="stretch")
+            st.caption("Technical signals describe past prices. Use them for timing, not for choosing what to buy.")
     with t3:
-        sym = st.selectbox("Stock", SYMBOLS, key="deep")
-        c = ss.prices[sym].iloc[-200:]
-        ma = c.rolling(20).mean()
-        sd = c.rolling(20).std()
-        e12, e26 = c.ewm(span=12).mean(), c.ewm(span=26).mean()
-        macd = e12 - e26
-        sig = macd.ewm(span=9).mean()
-        f = make_subplots(rows=3, cols=1, shared_xaxes=True, row_heights=[0.55, 0.2, 0.25], vertical_spacing=0.04)
-        f.add_scatter(x=c.index, y=ma + 2 * sd, line=dict(color=ICE), name="Upper band", row=1, col=1)
-        f.add_scatter(x=c.index, y=ma - 2 * sd, line=dict(color=ICE), fill="tonexty",
-                      fillcolor="rgba(169,211,251,.25)", name="Lower band", row=1, col=1)
-        f.add_scatter(x=c.index, y=c, line=dict(color=ROYAL, width=2), name="Price", row=1, col=1)
-        f.add_scatter(x=c.index, y=rsi(ss.prices[sym]).loc[c.index], line=dict(color=DEEP), name="RSI", row=2, col=1)
-        f.add_hline(y=70, line_dash="dot", line_color=NEG, row=2, col=1)
-        f.add_hline(y=30, line_dash="dot", line_color=POS, row=2, col=1)
-        f.add_bar(x=c.index, y=macd - sig, marker_color=SKY, name="MACD hist", row=3, col=1)
-        f.add_scatter(x=c.index, y=macd, line=dict(color=NAVY), name="MACD", row=3, col=1)
-        f.update_layout(title=f"{sym}: Bollinger bands, RSI(14), MACD")
-        show(f, 620)
+        sym = st.text_input("Yahoo symbol", value=ss.get("sel", "RELIANCE.NS"))
+        d = history(sym, "1y", "1d")
+        if d.empty:
+            st.warning("No data for that symbol.")
+        else:
+            c = d.Close
+            ma, sd = c.rolling(20).mean(), c.rolling(20).std()
+            macd = c.ewm(span=12).mean() - c.ewm(span=26).mean()
+            sig = macd.ewm(span=9).mean()
+            f = make_subplots(rows=3, cols=1, shared_xaxes=True, row_heights=[0.55, 0.2, 0.25], vertical_spacing=0.04)
+            f.add_scatter(x=c.index, y=ma + 2 * sd, line=dict(color=ICE), name="Upper band", row=1, col=1)
+            f.add_scatter(x=c.index, y=ma - 2 * sd, line=dict(color=ICE), fill="tonexty",
+                          fillcolor="rgba(169,211,251,.25)", name="Lower band", row=1, col=1)
+            f.add_scatter(x=c.index, y=c, line=dict(color=ROYAL, width=2), name="Price", row=1, col=1)
+            f.add_scatter(x=c.index, y=rsi(c), line=dict(color=DEEP), name="RSI", row=2, col=1)
+            f.add_hline(y=70, line_dash="dot", line_color=NEG, row=2, col=1)
+            f.add_hline(y=30, line_dash="dot", line_color=POS, row=2, col=1)
+            f.add_bar(x=c.index, y=macd - sig, marker_color=SKY, name="MACD hist", row=3, col=1)
+            f.add_scatter(x=c.index, y=macd, line=dict(color=NAVY), name="MACD", row=3, col=1)
+            f.update_layout(title=f"{sym}: Bollinger bands, RSI(14), MACD")
+            show(f, 620)
 
 
 NEWS_RULES = [
-    (r"fed|powell|rate hike|rate cut|treasury|bond yield|yields", "US rates", ["Banking", "Realty", "IT"]),
-    (r"crude|brent|opec|oil price", "Crude oil", ["Energy", "Auto", "FMCG", "Aviation & paints"]),
-    (r"dollar|rupee|inr|dxy|currency", "Currency", ["IT", "Pharma", "Importers"]),
+    (r"fed|powell|rate hike|rate cut|treasury|yield", "US rates", ["Banking", "Realty", "IT"]),
+    (r"crude|brent|opec|oil", "Crude oil", ["Energy", "Auto", "FMCG", "Aviation & paints"]),
+    (r"dollar|rupee|inr|currency", "Currency", ["IT", "Pharma", "Importers"]),
     (r"china|beijing|stimulus|steel", "China demand", ["Metals", "Chemicals"]),
-    (r"tariff|trade war|sanction|export curb", "Trade policy", ["IT", "Pharma", "Auto", "Textiles"]),
-    (r"war|conflict|missile|attack|geopolit|strait", "Geopolitics", ["Capital Goods (defence)", "Energy", "Gold"]),
-    (r"chip|semiconductor|\bai\b|artificial intelligence|nvidia|data cent", "Tech cycle", ["IT", "Telecom"]),
+    (r"tariff|trade war|trade deal|sanction|export", "Trade policy", ["IT", "Pharma", "Auto", "Textiles"]),
+    (r"war|conflict|missile|attack|geopolit", "Geopolitics", ["Defence", "Energy", "Gold"]),
+    (r"chip|semiconductor|\bai\b|nvidia|data cent", "Tech cycle", ["IT", "Telecom"]),
     (r"fii|fpi|foreign investor|outflow|inflow|emerging market", "Foreign flows", ["Banking", "Large caps"]),
-    (r"monsoon|rainfall|kharif|rabi", "Monsoon", ["FMCG", "Auto (rural)", "Fertilisers"]),
+    (r"rbi|repo|inflation|cpi|gdp", "India macro", ["Banking", "Realty", "Auto"]),
     (r"gold|bullion", "Gold", ["Gold ETFs", "Jewellery"]),
 ]
-POS_WORDS = r"rise|rises|gain|jump|surge|cut rates|rate cut|eases|record|boost|beat|strong|stimulus|deal"
-NEG_WORDS = r"fall|falls|slump|plunge|hike|tariff|war|sanction|weak|cut supply|supply cuts|sticky|recession|outflow|crash"
-SAMPLE_NEWS = [  # hypothetical headlines for demo only
-    "US Fed signals pause in rate cuts as inflation stays sticky",
-    "Brent crude jumps 6% after OPEC+ extends supply cuts",
-    "Rupee weakens as dollar index strengthens on safe-haven demand",
-    "China announces fresh infrastructure stimulus to support steel demand",
-    "US proposes new tariff on pharmaceutical imports",
-    "Global chipmakers report record AI data centre demand",
-]
+POS_W = r"rise|rises|gain|jump|surge|rally|cut rates|rate cut|eases|record high|boost|beat|strong|deal"
+NEG_W = r"fall|falls|slump|plunge|drop|hike|tariff|war|sanction|weak|sticky|recession|outflow|crash|tumble"
 
 
-def analyse_headline(h):
+def analyse(h):
     low = h.lower()
     hits = [(ch, secs) for pat, ch, secs in NEWS_RULES if re.search(pat, low)]
-    p, n = len(re.findall(POS_WORDS, low)), len(re.findall(NEG_WORDS, low))
-    sent = "Positive" if p > n else "Negative" if n > p else "Neutral"
-    return hits, sent
-
-
-def fetch_rss(url, limit=10):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 BlueWave"})
-    with urllib.request.urlopen(req, timeout=8) as r:
-        root = ET.fromstring(r.read())
-    return [i.findtext("title") for i in root.iter("item")][:limit]
+    p, n = len(re.findall(POS_W, low)), len(re.findall(NEG_W, low))
+    return hits, "Positive" if p > n else "Negative" if n > p else "Neutral"
 
 
 def page_global():
-    banner("Global News → Indian Market", "How world events travel into Indian sectors: shocks, channels, news and correlations.")
-    t1, t2, t3, t4 = st.tabs(["Shock simulator", "Transmission map", "News tracker", "Correlations"])
+    banner("Global News → Indian Market", "Live world markets, live news, and measured links to Indian sectors.")
+    t1, t2, t3, t4 = st.tabs(["World markets", "Live news tracker", "Shock simulator", "Correlations"])
+    g = closes(tuple(GLOBAL.values()), "2y").rename(columns={v: k for k, v in GLOBAL.items()})
+    s = closes(tuple(SECTOR_IDX.values()) + ("^NSEI",), "2y").rename(
+        columns={**{v: k for k, v in SECTOR_IDX.items()}, "^NSEI": "Nifty 50"})
     with t1:
-        st.caption("Move the sliders to build a global scenario. Impact = sector sensitivity × shock size (illustrative model).")
-        cols = st.columns(3)
-        shocks = []
-        for i, f in enumerate(FKEYS):
-            shocks.append(cols[i % 3].slider(f"{f} (1 unit = {FACTORS[f]})", -3.0, 3.0, 0.0, 0.5))
-        impact = SENS_DF.values @ np.array(shocks)
-        imp = pd.Series(impact, index=SENS_DF.index).sort_values()
-        c1, c2 = st.columns([3, 2])
-        with c1:
+        cols = st.columns(4)
+        for k, (lbl, t) in enumerate(GLOBAL.items()):
+            q = quote(t)
+            cols[k % 4].metric(lbl, f"{q['last']:,.2f}" if q else "—", f"{q['chg']:+.2f}%" if q else None)
+        if not g.empty:
+            pick = st.multiselect("Chart (rebased to 100, 1 year)", list(g.columns), default=["S&P 500", "Brent crude", "USD/INR"])
+            if pick:
+                gg = g[pick].iloc[-250:]
+                show(px.line(gg / gg.bfill().iloc[0] * 100), 360)
+    with t2:
+        items = []
+        for t in ["^NSEI", "^GSPC", "BZ=F", "INR=X", "GC=F"]:
+            items += news(t)
+        items += news_search("India stock market") + news_search("global markets")
+        seen, uniq = set(), []
+        for n in items:
+            if n["title"] not in seen:
+                seen.add(n["title"])
+                uniq.append(n)
+        extra = st.text_input("Add your own headline to analyse")
+        if extra:
+            uniq.insert(0, dict(title=extra, link=None, publisher="You", date=""))
+        if not uniq:
+            st.warning("No live news returned by Yahoo right now.")
+        for n in uniq[:30]:
+            hits, sent = analyse(n["title"])
+            col = {"Positive": POS, "Negative": NEG, "Neutral": DEEP}[sent]
+            secs = sorted({x for _, sl in hits for x in sl})
+            title = f"<a href='{n['link']}' target='_blank'>{n['title']}</a>" if n["link"] else n["title"]
+            card(f"<b>{title}</b><br><small>{n['publisher']} {n['date']}</small><br>"
+                 f"<span style='color:{col} !important;font-weight:700'>{sent}</span> · "
+                 f"Channel: {tags([c for c, _ in hits] or ['Unclassified'])}<br>"
+                 f"<small>Indian sectors to watch: {tags(secs) if secs else '—'}</small>")
+        st.caption("Sentiment uses a keyword model. News from Yahoo Finance; links open the publisher.")
+    with t3:
+        if g.empty or s.empty:
+            st.error("Not enough live data.")
+        else:
+            wk_g = g[list(FACTORS)].resample("W-FRI").last()
+            fx = wk_g.pct_change() * 100
+            fx["US 10Y yield"] = wk_g["US 10Y yield"].diff() * 100       # in basis points
+            wk_s = s.resample("W-FRI").last().pct_change() * 100
+            df = pd.concat([wk_s, fx], axis=1).dropna()
+            X = np.column_stack([np.ones(len(df)), df[list(FACTORS)].values])
+            betas, r2 = {}, {}
+            for sec in wk_s.columns:
+                y = df[sec].values
+                b, *_ = np.linalg.lstsq(X, y, rcond=None)
+                betas[sec] = b[1:]
+                r2[sec] = 1 - ((y - X @ b) ** 2).sum() / ((y - y.mean()) ** 2).sum()
+            B = pd.DataFrame(betas, index=list(FACTORS)).T
+            st.caption(f"Sensitivities estimated live from {len(df)} weeks of Yahoo data (regression). "
+                       "Units: % sector move per 1% factor move (US 10Y: per 1 bp).")
+            cols = st.columns(3)
+            rng_ = {"S&P 500": 20, "Brent crude": 40, "USD/INR": 10, "US 10Y yield": 100, "Shanghai": 20, "US VIX": 100}
+            unit = {"US 10Y yield": "bps"}
+            shocks = np.array([cols[k % 3].slider(f"{f} ({unit.get(f, '%')})", -float(rng_[f]), float(rng_[f]), 0.0)
+                               for k, f in enumerate(FACTORS)])
+            imp = pd.Series(B.values @ shocks, index=B.index).sort_values()
             f = go.Figure(go.Bar(x=imp.values, y=imp.index, orientation="h",
                                  marker_color=[NEG if v < 0 else ROYAL for v in imp.values]))
-            f.update_layout(title="Estimated sector impact (%)", xaxis_title="%")
-            show(f, 400)
-        with c2:
-            st.metric("Estimated SIM-50 impact", f"{imp.mean():+.2f}%")
-            if ss.holdings:
-                vals = pd.Series({s: h["qty"] * ltp(s) for s, h in ss.holdings.items()})
-                w = vals.groupby(UDF.sector).sum() / vals.sum()
-                port = float((w * imp.reindex(w.index)).sum())
-                st.metric("Your virtual portfolio impact", f"{port:+.2f}%", f"≈ {short_inr(port/100*vals.sum())}")
-            st.markdown("**Most exposed:** " + ", ".join(imp.index[:3]))
-            st.markdown("**Most resilient:** " + ", ".join(imp.index[-3:][::-1]))
-        f = go.Figure(go.Heatmap(z=SENS_DF.values, x=[f"{k}<br>({v})" for k, v in FACTORS.items()],
-                                 y=SENS_DF.index, colorscale="RdBu", zmid=0, texttemplate="%{z:+.1f}"))
-        f.update_layout(title="Sensitivity matrix (% per unit shock)")
-        show(f, 430)
-    with t2:
-        events = ["US Fed rate path", "Crude oil", "US dollar strength", "China economy", "Trade tariffs", "Geopolitical conflict"]
-        channels = ["FII/FPI flows", "Input costs & inflation", "Export earnings", "Commodity prices", "RBI policy response"]
-        sectors = ["Banking", "IT", "Pharma", "Auto", "FMCG", "Metals", "Energy", "Capital Goods", "Aviation & paints"]
-        links = [  # (src, dst, weight)
-            ("US Fed rate path", "FII/FPI flows", 5), ("US Fed rate path", "RBI policy response", 3),
-            ("Crude oil", "Input costs & inflation", 5), ("Crude oil", "RBI policy response", 2),
-            ("US dollar strength", "Export earnings", 4), ("US dollar strength", "FII/FPI flows", 3),
-            ("China economy", "Commodity prices", 5), ("Trade tariffs", "Export earnings", 4),
-            ("Geopolitical conflict", "Commodity prices", 3), ("Geopolitical conflict", "FII/FPI flows", 2),
-            ("FII/FPI flows", "Banking", 5), ("FII/FPI flows", "IT", 2), ("RBI policy response", "Banking", 4),
-            ("Input costs & inflation", "Auto", 3), ("Input costs & inflation", "FMCG", 3),
-            ("Input costs & inflation", "Aviation & paints", 4), ("Export earnings", "IT", 5),
-            ("Export earnings", "Pharma", 3), ("Commodity prices", "Metals", 5), ("Commodity prices", "Energy", 3),
-            ("Commodity prices", "Capital Goods", 2)]
-        nodes = events + channels + sectors
-        ix = {n: i for i, n in enumerate(nodes)}
-        colors = [DEEP] * len(events) + [AZURE] * len(channels) + [SKY] * len(sectors)
-        f = go.Figure(go.Sankey(node=dict(label=nodes, color=colors, pad=18, thickness=16),
-                                link=dict(source=[ix[a] for a, _, _ in links], target=[ix[b] for _, b, _ in links],
-                                          value=[w for _, _, w in links], color="rgba(47,128,237,.25)")))
-        f.update_layout(title="Global event → transmission channel → Indian sector")
-        show(f, 560)
-    with t3:
-        c1, c2 = st.columns([2, 1])
-        with c1:
-            new = st.text_input("Add a headline to analyse", placeholder="e.g. OPEC+ agrees surprise output increase")
-            if st.button("Analyse headline") and new:
-                ss.news.insert(0, new)
-        with c2:
-            url = st.text_input("Optional: RSS feed URL", placeholder="https://.../rss")
-            if st.button("Fetch feed") and url:
-                try:
-                    ss.news = fetch_rss(url) + ss.news
-                    st.success("Feed loaded.")
-                except Exception as e:
-                    st.error(f"Could not read feed: {e}")
-        use_samples = st.toggle("Show hypothetical sample headlines", value=not ss.news)
-        items = ss.news + (SAMPLE_NEWS if use_samples else [])
-        for h in items[:25]:
-            hits, sent = analyse_headline(h)
-            col = {"Positive": POS, "Negative": NEG, "Neutral": DEEP}[sent]
-            chans = [c for c, _ in hits] or ["Unclassified"]
-            secs = sorted({s for _, ss_ in hits for s in ss_})
-            card(f"<b>{h}</b><br><span style='color:{col};font-weight:700'>{sent}</span> · "
-                 f"Channel: {tags(chans)}<br><small>Indian sectors to watch: {tags(secs) if secs else '—'}<br>"
-                 f"Conservative action: note it, check exposure in Risk Map, avoid same-day reaction trades.</small>")
-        st.caption("Sentiment uses a simple keyword model. For production, plug in a licensed news API and an NLP model.")
+            f.update_layout(title="Estimated impact on Indian sectors (%)")
+            show(f, 420)
+            if ss.acct["holdings"]:
+                st.caption("Your portfolio impact ≈ Nifty 50 impact × your equity share: "
+                           f"{imp.get('Nifty 50', 0):+.2f}%")
+            f = go.Figure(go.Heatmap(z=B.values, x=B.columns, y=B.index, colorscale="RdBu", zmid=0, texttemplate="%{z:.2f}"))
+            f.update_layout(title="Live sensitivity matrix")
+            show(f, 450)
+            st.dataframe(pd.Series(r2, name="R² (share of moves explained)").round(2).to_frame().T, width="stretch")
     with t4:
-        gp = global_proxies(ss.gz)
-        g = st.selectbox("Global series", gp.columns)
-        f = px.line(gp, y=g, title=f"{g} (simulated proxy)")
-        show(f, 300)
-        win = st.slider("Correlation window (days)", 30, len(ss.gz) - 1, 120)
-        si = sector_index(ss.prices).pct_change().iloc[-win:]
-        gch = gp.pct_change().iloc[-win:]
-        corr = pd.DataFrame({c: si.corrwith(gch[c]) for c in gch.columns}).round(2)
-        f = go.Figure(go.Heatmap(z=corr.values, x=corr.columns, y=corr.index, colorscale="RdBu", zmid=0,
-                                 zmin=-1, zmax=1, texttemplate="%{z:.2f}"))
-        f.update_layout(title=f"Correlation: Indian sectors vs global series ({win} days)")
-        show(f, 430)
+        if not g.empty and not s.empty:
+            win = st.slider("Window (weeks)", 12, 100, 52)
+            a = s.resample("W-FRI").last().pct_change().iloc[-win:]
+            b = g.resample("W-FRI").last().pct_change().iloc[-win:]
+            corr = pd.DataFrame({c: a.corrwith(b[c]) for c in b.columns}).round(2)
+            f = go.Figure(go.Heatmap(z=corr.values, x=corr.columns, y=corr.index, colorscale="RdBu", zmid=0,
+                                     zmin=-1, zmax=1, texttemplate="%{z:.2f}"))
+            f.update_layout(title=f"Weekly correlation: Indian sectors vs global markets ({win} weeks)")
+            show(f, 480)
+
+
+ALT = pd.DataFrame([
+    ["Gold ETF / Gold fund", 2, 5, 100, "SEBI", "LTCG 12.5% after 12 months", "Yes - 5-10%"],
+    ["Sovereign Gold Bond (secondary market)", 2, 3, 7000, "RBI", "Tax-free at maturity; no new issues", "Yes"],
+    ["Silver ETF", 3, 5, 100, "SEBI", "LTCG 12.5% after 12 months", "Small (≤3%)"],
+    ["REITs", 3, 4, 300, "SEBI", "Distribution break-up taxed differently", "Yes - income"],
+    ["InvITs", 3, 3, 100, "SEBI", "Similar to REITs", "Yes - income"],
+    ["G-Secs / T-Bills (RBI Retail Direct)", 1, 3, 10000, "RBI", "Interest taxed at slab", "Yes - core"],
+    ["RBI Floating Rate Savings Bonds", 1, 1, 1000, "RBI", "Taxable; 7-year lock-in", "Yes - income"],
+    ["Corporate bonds (AAA)", 2, 2, 10000, "SEBI", "Taxed at slab", "AAA only"],
+    ["International ETFs", 3, 4, 500, "SEBI/RBI", "Taxed as non-equity fund", "≤10% of equity"],
+    ["P2P lending", 5, 1, 10000, "RBI", "Taxed at slab; defaults common", "No"],
+    ["Crypto assets", 5, 4, 100, "Not a regulated security", "30% + 1% TDS", "No"],
+], columns=["Instrument", "Risk (1-5)", "Liquidity (1-5)", "Min ticket ₹", "Regulator", "Tax note", "Conservative fit"])
 
 
 def page_alts():
-    banner("Alternative Investments", "Beyond stocks and FDs: compare risk, liquidity, ticket size, tax and regulator.")
-    c = st.columns(3)
-    max_risk = c[0].slider("Max risk (1 = lowest)", 1, 5, 3)
-    min_liq = c[1].slider("Min liquidity (5 = sell any day)", 1, 5, 1)
-    budget = c[2].number_input("My ticket size (₹)", 100, 10_00_00_000, 1_00_000, step=10_000)
-    df = ALT[(ALT.Risk <= max_risk) & (ALT.Liquidity >= min_liq) & (ALT["Min ticket"] <= budget)].copy()
-    df["Mid return %"] = (df["Ret low %"] + df["Ret high %"]) / 2
-    if df.empty:
-        st.warning("Nothing matches. Relax the filters.")
-        return
-    f = px.scatter(df, x="Risk", y="Mid return %", size="Liquidity", color="Conservative fit",
-                   hover_name="Instrument", size_max=30, color_discrete_sequence=BLUES,
-                   title="Risk vs indicative return (bubble size = liquidity)")
-    f.update_xaxes(dtick=1, range=[0.5, 5.5])
-    show(f, 420)
-    disp = df.drop(columns=["Mid return %"]).copy()
-    disp["Min ticket"] = disp["Min ticket"].map(short_inr)
-    st.dataframe(disp, hide_index=True, width="stretch")
-    card("<b>Conservative rule of thumb:</b> keep total alternatives at 5-15% of the portfolio. "
-         "Prefer regulated, listed and liquid options (gold ETFs, REITs, InvITs, G-Secs). "
-         "Avoid products that promise 'fixed high returns' with low regulation (P2P, invoice platforms, crypto) "
-         "unless it is money you can fully lose.")
-    st.caption("Returns are indicative long-run ranges, not forecasts. Check current tax rules before investing.")
-
-
-def build_allocation(age, risk, stable, dependants, monthly):
-    grp = "18-30" if age <= 30 else "31-40" if age <= 40 else "41-50" if age <= 50 else "51-60" if age <= 60 else "60+"
-    a = np.array(AGE_GROUPS[grp], dtype=float)
-    adj = {"Very conservative": -10, "Conservative": 0, "Moderate": 10}[risk]
-    a[0] += adj; a[1] -= adj
-    if not stable:
-        a[0] -= 5; a[4] += 5
-    if dependants >= 3:
-        a[0] -= 5; a[1] += 5
-    a = np.clip(a, 0, None)
-    a = a / a.sum() * 100
-    return grp, dict(zip(ASSETS, a))
-
-
-def instrument_split(alloc, age, monthly):
-    tier = "Starter" if monthly < 5000 else "Growing" if monthly < 50000 else "Advanced"
+    banner("Alternative Investments", "Listed alternatives with live prices, plus a comparison guide.")
+    c = closes(tuple(LISTED_ALTS), "1y")
     rows = []
-    eq = alloc["Equity"]
-    if tier == "Starter":
-        rows += [("Equity", "Nifty 50 index fund", eq)]
-    else:
-        mid = 0.15 if age < 45 else 0.0
-        intl = 0.10 if tier == "Advanced" else 0.0
-        rows += [("Equity", "Nifty 50 index fund", eq * (0.50 + (0.15 - mid))),
-                 ("Equity", "Flexi-cap fund", eq * (0.25 + (0.10 - intl)))]
-        if mid:
-            rows.append(("Equity", "Nifty Next 50 / mid-cap index", eq * mid))
-        if intl:
-            rows.append(("Equity", "International index fund", eq * intl))
-    d = alloc["Debt"]
-    if age >= 60:
-        rows += [("Debt", "SCSS / POMIS", d * 0.45), ("Debt", "RBI Floating Rate Bonds", d * 0.20),
-                 ("Debt", "Short-duration / G-sec fund", d * 0.35)]
-    else:
-        rows += [("Debt", "PPF / EPF-VPF", d * 0.45), ("Debt", "Short-duration / target-maturity fund", d * 0.35),
-                 ("Debt", "Bank FD / RBI bonds", d * 0.20)]
-    rows.append(("Gold", "Gold ETF / gold fund", alloc["Gold"]))
-    if tier == "Starter":
-        rows.append(("Gold", "Gold ETF (alt. sleeve)", alloc["Alternatives"]))
-    else:
-        rows += [("Alternatives", "REITs", alloc["Alternatives"] / 2), ("Alternatives", "InvITs", alloc["Alternatives"] / 2)]
-    rows.append(("Cash", "Liquid fund (emergency buffer)", alloc["Cash"]))
-    return tier, pd.DataFrame(rows, columns=["Asset", "Instrument", "Weight %"])
+    for s_, n_ in LISTED_ALTS.items():
+        q = quote(s_)
+        x = c[s_].dropna() if s_ in c else pd.Series(dtype=float)
+        rows.append(dict(Symbol=s_, Instrument=n_, **{"Live price ₹": q["last"] if q else np.nan,
+                         "Day %": q["chg"] if q else np.nan,
+                         "1Y return %": (x.iloc[-1] / x.iloc[0] - 1) * 100 if len(x) > 2 else np.nan,
+                         "Volatility %": x.pct_change().std() * np.sqrt(252) * 100 if len(x) > 2 else np.nan}))
+    live = pd.DataFrame(rows).round(2)
+    st.dataframe(live, hide_index=True, width="stretch")
+    ok = live.dropna(subset=["1Y return %", "Volatility %"])
+    if len(ok):
+        f = px.scatter(ok, x="Volatility %", y="1Y return %", text="Instrument", title="Live risk vs return (1 year)")
+        f.update_traces(marker=dict(size=14, color=ROYAL), textposition="top center")
+        show(f, 420)
+    st.caption("You can buy any of these on the Trading Desk with virtual money.")
+    st.subheader("Comparison guide")
+    st.dataframe(ALT, hide_index=True, width="stretch")
+    card("<b>Conservative rule:</b> keep alternatives at 5-15% of the portfolio. Prefer regulated, listed, liquid "
+         "options (gold ETFs, REITs, InvITs, G-Secs). Avoid 'fixed high return' platforms.")
 
 
-def monte_carlo(alloc, lump, monthly, stepup, years, sims=1000, seed=3):
-    rng = np.random.default_rng(seed)
-    w = np.array([alloc[a] / 100 for a in ASSETS])
-    mu = np.array([ASSET_RET[a][0] for a in ASSETS])
-    sd = np.array([ASSET_RET[a][1] for a in ASSETS])
-    vals = np.full(sims, float(lump))
-    path = np.zeros((years + 1, sims))
-    path[0] = vals
-    contrib = monthly * 12
-    for y in range(1, years + 1):
-        r = (rng.normal(mu, sd, (sims, len(ASSETS))) * w).sum(axis=1)
-        vals = vals * (1 + r) + contrib * (1 + r / 2)
-        contrib *= 1 + stepup
-        path[y] = vals
-    return path
-
-
-def page_builder():
-    banner("Diversified Portfolio Builder", "Segregated by age group, investment capacity and future investment capability.")
-    c = st.columns(4)
-    age = c[0].number_input("Age", 18, 85, 32)
-    monthly = c[1].number_input("Monthly investable (₹)", 500, 10_00_000, 20_000, step=1000)
-    lump = c[2].number_input("Lump sum available (₹)", 0, 10_00_00_000, 2_00_000, step=10_000)
-    stepup = c[3].slider("Yearly SIP step-up (future capability) %", 0, 20, 8) / 100
-    c = st.columns(4)
-    risk = c[0].selectbox("Risk appetite", ["Very conservative", "Conservative", "Moderate"], index=1)
-    stable = c[1].radio("Income", ["Stable (salaried/pension)", "Variable (business/freelance)"]) .startswith("Stable")
-    dependants = c[2].number_input("Dependants", 0, 10, 2)
-    years = c[3].slider("Horizon (years)", 3, 40, 15)
-    monthly_exp = st.number_input("Monthly household expenses (₹)", 5000, 10_00_000, 50_000, step=5000)
-    has_ef = st.checkbox("I already have 6 months of expenses as an emergency fund", value=False)
-    has_ins = st.checkbox("I have term life + health insurance", value=False)
-
-    grp, alloc = build_allocation(age, risk, stable, dependants, monthly)
-    ss.alloc = alloc
-    tier, inst = instrument_split(alloc, age, monthly)
-    if not has_ef:
-        need = monthly_exp * 6
-        st.warning(f"Step 0: build an emergency fund of {short_inr(need)} in a liquid fund / sweep FD first. "
-                   f"From the lump sum, {short_inr(min(lump, need))} goes there before any investing.")
-        lump = max(0, lump - need)
-    if not has_ins:
-        st.info("Step 0b: buy term insurance (≈10-15× annual income) and family health cover before equity investing.")
-
-    st.markdown(f"**Age group:** {grp} &nbsp;·&nbsp; **Capacity tier:** {tier} &nbsp;·&nbsp; **Profile:** {risk}")
-    c1, c2 = st.columns(2)
-    with c1:
-        f = go.Figure(go.Pie(labels=list(alloc), values=list(alloc.values()), hole=0.55,
-                             marker=dict(colors=[ROYAL, NAVY, "#C9A227", SKY, ICE])))
-        f.update_layout(title="Asset allocation")
-        show(f, 380)
-    with c2:
-        f = px.sunburst(inst, path=["Asset", "Instrument"], values="Weight %", color="Asset",
-                        color_discrete_map={"Equity": ROYAL, "Debt": NAVY, "Gold": "#C9A227",
-                                            "Alternatives": SKY, "Cash": ICE}, title="Instrument mix")
-        show(f, 380)
-    inst["Monthly SIP ₹"] = (inst["Weight %"] / 100 * monthly).round(-1)
-    inst["From lump sum ₹"] = (inst["Weight %"] / 100 * lump).round(-2)
-    st.dataframe(inst.round(1), hide_index=True, width="stretch")
-
-    path = monte_carlo(alloc, lump, monthly, stepup, years)
-    pct = np.percentile(path, [10, 50, 90], axis=1)
-    x = list(range(years + 1))
-    infl = st.toggle("Show in today's money (6% inflation)", value=False)
-    defl = np.array([(1.06) ** -y for y in x]) if infl else np.ones(len(x))
-    f = go.Figure()
-    f.add_scatter(x=x, y=pct[2] * defl, line=dict(color=ICE), name="Good case (90th pct)")
-    f.add_scatter(x=x, y=pct[0] * defl, line=dict(color=ICE), fill="tonexty", fillcolor="rgba(86,168,245,.2)",
-                  name="Poor case (10th pct)")
-    f.add_scatter(x=x, y=pct[1] * defl, line=dict(color=ROYAL, width=3), name="Median")
-    f.update_layout(title="Projected portfolio value (1,000 simulations)", xaxis_title="Years", yaxis_title="₹")
-    show(f, 420)
-    m = st.columns(3)
-    m[0].metric("Median after horizon", short_inr(pct[1][-1] * defl[-1]))
-    m[1].metric("Poor case (10th pct)", short_inr(pct[0][-1] * defl[-1]))
-    total_in = lump + sum(monthly * 12 * (1 + stepup) ** y for y in range(years))
-    m[2].metric("Total you invest", short_inr(total_in))
-
-    with st.expander("Compare model portfolios across age groups"):
-        mp = pd.DataFrame(AGE_GROUPS, index=ASSETS).T
-        f = go.Figure([go.Bar(name=a, x=mp.index, y=mp[a]) for a in ASSETS])
-        f.update_layout(barmode="stack", title="Conservative base allocation by age (%)", yaxis_title="%")
-        show(f, 360)
-        st.caption("Why: younger investors have more years to recover from equity falls; closer to retirement, "
-                   "capital protection and steady income matter more.")
-
-
-def fv_sip_unit(years, r_annual, stepup):
-    """Future value of ₹1/month SIP, stepped up yearly, monthly compounding."""
-    rm = (1 + r_annual) ** (1 / 12) - 1
-    total, amt = 0.0, 1.0
+def fv_sip_unit(years, r, step):
+    rm, total, amt = (1 + r) ** (1 / 12) - 1, 0.0, 1.0
     for y in range(years):
         for mth in range(12):
-            months_left = (years - y) * 12 - mth
-            total += amt * (1 + rm) ** months_left
-        amt *= 1 + stepup
+            total += amt * (1 + rm) ** ((years - y) * 12 - mth)
+        amt *= 1 + step
     return total
 
 
 def page_retirement():
-    banner("Retirement Corpus Planner", "Find the corpus you need, the SIP to build it, and a fixed-income plan to live on it.")
+    banner("Retirement Planner", "Corpus needed, SIP to build it, and a fixed-income plan. Small-savings rates "
+           "are Oct-Dec 2026 defaults (editable) - they are not on Yahoo.")
     c = st.columns(4)
     age = c[0].number_input("Current age", 18, 70, 35)
-    ret_age = c[1].number_input("Retirement age", max(age + 1, 40), 75, max(age + 1, 60))
+    ret_age = c[1].number_input("Retirement age", age + 1, 75, max(age + 1, 60))
     life = c[2].number_input("Plan till age", ret_age + 1, 100, 85)
     exp = c[3].number_input("Monthly expenses today (₹)", 5000, 10_00_000, 50_000, step=5000)
     c = st.columns(5)
     infl = c[0].slider("Inflation %", 3.0, 9.0, 6.0, 0.5) / 100
     pre = c[1].slider("Return before retirement %", 6.0, 13.0, 10.0, 0.5) / 100
     post = c[2].slider("Return after retirement %", 5.0, 10.0, 7.5, 0.5) / 100
-    saved = c[3].number_input("Existing retirement savings (₹)", 0, 50_00_00_000, 5_00_000, step=50_000)
-    stepup = c[4].slider("SIP step-up %/yr", 0, 15, 5) / 100
-    buffer = st.slider("Safety buffer on corpus % (conservative: 15-25%)", 0, 40, 20) / 100
-
+    saved = c[3].number_input("Existing savings (₹)", 0, 50_00_00_000, 5_00_000, step=50_000)
+    step = c[4].slider("SIP step-up %/yr", 0, 15, 5) / 100
+    buf = st.slider("Safety buffer %", 0, 40, 20) / 100
     yrs, n = ret_age - age, life - ret_age
-    exp_ret = exp * 12 * (1 + infl) ** yrs
-    g, r = infl, post
-    pv = exp_ret * n if abs(r - g) < 1e-9 else exp_ret * (1 - ((1 + g) / (1 + r)) ** n) / (r - g) * (1 + r)
-    corpus = pv * (1 + buffer)
-    fv_saved = saved * (1 + pre) ** yrs
-    gap = max(0, corpus - fv_saved)
-    sip = gap / fv_sip_unit(yrs, pre, stepup) if yrs > 0 else gap
+    e = exp * 12 * (1 + infl) ** yrs
+    pv = e * n if abs(post - infl) < 1e-9 else e * (1 - ((1 + infl) / (1 + post)) ** n) / (post - infl) * (1 + post)
+    corpus = pv * (1 + buf)
+    fvs = saved * (1 + pre) ** yrs
+    sip = max(0, corpus - fvs) / fv_sip_unit(yrs, pre, step)
     m = st.columns(4)
-    m[0].metric("Monthly expense at retirement", short_inr(exp_ret / 12))
-    m[1].metric("Corpus needed", short_inr(corpus), f"incl. {buffer*100:.0f}% buffer", delta_color="off")
-    m[2].metric("Existing savings will grow to", short_inr(fv_saved))
-    m[3].metric("Starting monthly SIP needed", short_inr(sip), f"+{stepup*100:.0f}% every year", delta_color="off")
-
-    st.subheader("Fixed-income plan at retirement")
-    st.caption("Default rates: Oct-Dec 2026 quarter (SCSS 8.2%, POMIS 7.4%, NSC 7.7% → RBI FRSB = NSC + 0.35%). "
-               "Rates are reset quarterly/half-yearly - edit them below.")
-    with st.expander("Edit rates and limits"):
+    m[0].metric("Monthly expense at retirement", short_inr(e / 12))
+    m[1].metric("Corpus needed", short_inr(corpus))
+    m[2].metric("Savings will grow to", short_inr(fvs))
+    m[3].metric("Starting SIP needed", short_inr(sip))
+    st.subheader("Fixed-income plan")
+    R = dict(SCSS=8.2, POMIS=7.4, FRSB=8.05, FD=7.0, ANN=6.8, SWP=7.0, REIT=6.5, GROW=10.0)
+    with st.expander("Edit rates"):
         rc = st.columns(4)
-        R = dict(
-            SCSS=rc[0].number_input("SCSS %", 0.0, 15.0, 8.2, 0.05),
-            POMIS=rc[1].number_input("POMIS %", 0.0, 15.0, 7.4, 0.05),
-            FRSB=rc[2].number_input("RBI FRSB %", 0.0, 15.0, 8.05, 0.05),
-            FD=rc[3].number_input("Senior bank FD %", 0.0, 15.0, 7.0, 0.05),
-            ANN=rc[0].number_input("Immediate annuity %", 0.0, 15.0, 6.8, 0.05),
-            SWP=rc[1].number_input("Debt/hybrid fund SWP %", 0.0, 15.0, 7.0, 0.05),
-            REIT=rc[2].number_input("REIT/InvIT yield %", 0.0, 15.0, 6.5, 0.05),
-            GROW=rc[3].number_input("Growth bucket return %", 0.0, 15.0, 10.0, 0.05))
+        for k_, key in enumerate(list(R)):
+            R[key] = rc[k_ % 4].number_input(f"{key} %", 0.0, 15.0, R[key], 0.05)
     joint = st.checkbox("Spouse also eligible (doubles SCSS cap; POMIS joint)", value=True)
     caps = {"SCSS": 30_00_000 * (2 if joint else 1), "POMIS": 15_00_000 if joint else 9_00_000}
-    use_corpus = st.number_input("Corpus to deploy at retirement (₹)", 0, 100_00_00_000, int(round(corpus, -5)), step=1_00_000)
-    st.markdown("**Split the corpus (%)** - conservative bucket strategy: 3 years of expenses safe, steady income middle, small growth bucket.")
-    cols = st.columns(8)
+    use = st.number_input("Corpus to deploy (₹)", 0, 100_00_00_000, int(round(corpus, -5)), step=1_00_000)
     names = [("SCSS", "SCSS"), ("POMIS", "POMIS"), ("FRSB", "RBI FRSB"), ("FD", "Bank FD"), ("ANN", "Annuity"),
-             ("SWP", "Debt SWP"), ("REIT", "REIT/InvIT"), ("GROW", "Growth (equity hybrid)")]
-    defaults = [20, 5, 15, 10, 10, 20, 5, 15]
-    split = {k: cols[i].number_input(lbl, 0, 100, defaults[i], key=f"sp_{k}") for i, (k, lbl) in enumerate(names)}
-    tot = sum(split.values())
-    if tot != 100:
-        st.warning(f"Split adds to {tot}%. Adjust to 100%.")
-    rows, excess = [], 0.0
-    for k, lbl in names:
-        amt = use_corpus * split[k] / 100
-        if k in caps and amt > caps[k]:
-            excess += amt - caps[k]
-            amt = caps[k]
-        rows.append([lbl, amt, R[k]])
-    if excess:
-        rows[3][1] += excess  # overflow above government caps goes to bank FD
-        st.info(f"{short_inr(excess)} is above SCSS/POMIS limits and was moved to Bank FD.")
+             ("SWP", "Debt SWP"), ("REIT", "REIT/InvIT"), ("GROW", "Growth bucket")]
+    dflt = [20, 5, 15, 10, 10, 20, 5, 15]
+    cols = st.columns(8)
+    split = {k: cols[i].number_input(l, 0, 100, dflt[i], key=f"sp{k}") for i, (k, l) in enumerate(names)}
+    if sum(split.values()) != 100:
+        st.warning(f"Split adds to {sum(split.values())}%. Make it 100%.")
+    rows, extra = [], 0.0
+    for k, l in names:
+        a = use * split[k] / 100
+        if k in caps and a > caps[k]:
+            extra += a - caps[k]
+            a = caps[k]
+        rows.append([l, a, R[k]])
+    rows[3][1] += extra
+    if extra:
+        st.info(f"{short_inr(extra)} above SCSS/POMIS limits moved to Bank FD.")
     inc = pd.DataFrame(rows, columns=["Source", "Amount", "Rate %"])
-    inc["Monthly income"] = np.where(inc.Source.str.startswith("Growth"), 0, inc.Amount * inc["Rate %"] / 100 / 12)
-    need_m = exp_ret / 12
-    got = inc["Monthly income"].sum()
+    inc["Monthly income"] = np.where(inc.Source == "Growth bucket", 0, inc.Amount * inc["Rate %"] / 1200)
+    got, need = inc["Monthly income"].sum(), e / 12
     c1, c2 = st.columns([3, 2])
     with c1:
-        f = go.Figure(go.Bar(x=inc.Source, y=inc["Monthly income"], marker_color=BLUES[:len(inc)],
+        f = go.Figure(go.Bar(x=inc.Source, y=inc["Monthly income"], marker_color=BLUES[:8],
                              text=[short_inr(v) for v in inc["Monthly income"]], textposition="outside"))
-        f.add_hline(y=need_m / len(inc), line_dash="dot", line_color=NAVY)
-        f.update_layout(title="Monthly income by source (year 1)", yaxis_title="₹ / month")
-        show(f, 400)
+        f.update_layout(title="Monthly income by source (year 1)")
+        show(f, 380)
     with c2:
-        st.metric("Fixed monthly income (year 1)", short_inr(got))
-        st.metric("Monthly need at retirement", short_inr(need_m))
-        gapm = got - need_m
-        st.metric("Surplus / gap", short_inr(gapm), "Covered" if gapm >= 0 else "Shortfall", delta_color="normal" if gapm >= 0 else "inverse")
-        disp = inc.copy()
-        disp["Amount"] = disp.Amount.map(short_inr)
-        disp["Monthly income"] = disp["Monthly income"].map(short_inr)
-        st.dataframe(disp, hide_index=True, width="stretch")
-
-    w_ret = (inc.Amount * inc["Rate %"] / 100).sum() / max(inc.Amount.sum(), 1)
-    bal, w, yrs_list, bals = float(use_corpus), exp_ret, [], []
+        st.metric("Fixed monthly income", short_inr(got))
+        st.metric("Monthly need", short_inr(need))
+        st.metric("Surplus / gap", short_inr(got - need))
+    wr = (inc.Amount * inc["Rate %"] / 100).sum() / max(inc.Amount.sum(), 1)
+    bal, w, xs, ys = float(use), e, [], []
     for y in range(n + 1):
-        yrs_list.append(ret_age + y)
-        bals.append(max(bal, 0))
-        bal = (bal - w) * (1 + w_ret)
+        xs.append(ret_age + y)
+        ys.append(max(bal, 0))
+        bal = (bal - w) * (1 + wr)
         w *= 1 + infl
-    f = go.Figure(go.Scatter(x=yrs_list, y=bals, fill="tozeroy", line=dict(color=ROYAL), fillcolor="rgba(47,128,237,.2)"))
-    f.update_layout(title=f"Corpus balance with inflation-rising withdrawals (blended return {w_ret*100:.2f}%)",
-                    xaxis_title="Age", yaxis_title="₹")
-    show(f, 360)
-    lasts = next((yrs_list[i] for i, b in enumerate(bals) if b <= 0), None)
-    if lasts:
-        st.error(f"Corpus runs out around age {lasts}. Raise the corpus, cut expenses, or move more to the growth bucket.")
-    else:
-        st.success(f"Corpus lasts beyond age {life}. Remaining: {short_inr(bals[-1])}")
-    card("<b>Why this mix:</b> SCSS/POMIS/FRSB give government-backed regular payouts; annuity removes longevity risk "
-         "for part of the money; debt SWP is flexible and tax-efficient; a 10-20% growth bucket keeps the corpus "
-         "ahead of inflation over 25+ years. Refill the safe bucket from the growth bucket in good market years.")
-    st.caption("Interest from SCSS, POMIS, FRSB and FDs is taxable at your slab. Annuity income is taxable. "
-               "Check old vs new tax regime. PMVVY is closed to new investors.")
+    f = go.Figure(go.Scatter(x=xs, y=ys, fill="tozeroy", line=dict(color=ROYAL)))
+    f.update_layout(title=f"Corpus balance (blended return {wr*100:.2f}%)", xaxis_title="Age")
+    show(f, 340)
+    end = next((xs[i] for i, b in enumerate(ys) if b <= 0), None)
+    (st.error(f"Money runs out around age {end}.") if end else st.success(f"Money lasts beyond age {life}."))
 
 
 def page_risk():
-    banner("Conservative Risk Map", "Likelihood × impact register, portfolio health checks and historical stress tests.")
-    t1, t2, t3 = st.tabs(["Risk register", "Portfolio health", "Stress tests"])
+    banner("Risk Map", f"Risk register, live portfolio health checks and stress tests. Profile: {profile()}.")
+    t1, t2, t3 = st.tabs(["Risk register", "Portfolio health (live)", "Stress tests"])
     with t1:
         risks = pd.DataFrame([
-            ["Equity market crash", 3, 5, "Asset allocation, rebalance yearly"],
-            ["Inflation erodes savings", 4, 4, "Keep some equity & gold even when retired"],
-            ["Interest-rate fall (lower FD income)", 3, 3, "Lock SCSS/FRSB; ladder FDs"],
-            ["Credit default (bonds, NBFC FDs)", 2, 4, "Only AAA / sovereign; no chasing yield"],
-            ["Liquidity crunch", 2, 3, "6-month emergency fund in liquid fund"],
-            ["Longevity (outliving money)", 3, 5, "Annuity slice + growth bucket"],
-            ["Concentration in one stock/sector", 3, 4, "≤10% stock, ≤30% sector caps"],
-            ["Currency (rupee depreciation)", 3, 2, "≤10% international funds, gold"],
-            ["Regulatory / tax change", 3, 2, "Diversify across products"],
-            ["Sequence-of-returns near retirement", 3, 4, "Glide path: cut equity 5 yrs before"],
-            ["Fraud / unregulated platforms", 2, 5, "Only SEBI/RBI-registered entities"],
-            ["Behavioural panic selling", 4, 4, "Written plan, automatic SIPs"],
-        ], columns=["Risk", "Likelihood", "Impact", "Conservative control"])
-        risks["Score"] = risks.Likelihood * risks.Impact
+            ["Equity market crash", 3, 5, "Asset allocation; rebalance yearly"],
+            ["Inflation", 4, 4, "Keep some equity and gold"],
+            ["Interest-rate fall", 3, 3, "Lock SCSS/FRSB; ladder FDs"],
+            ["Credit default", 2, 4, "Only AAA / government bonds"],
+            ["Liquidity crunch", 2, 3, "6-month emergency fund"],
+            ["Outliving money", 3, 5, "Annuity slice + growth bucket"],
+            ["Concentration", 3, 4, "Stock and sector caps"],
+            ["Rupee depreciation", 3, 2, "Gold, ≤10% international"],
+            ["Panic selling", 4, 4, "Written plan, automatic SIPs"],
+            ["Fraud / unregulated apps", 2, 5, "Only SEBI/RBI-registered entities"],
+        ], columns=["Risk", "Likelihood", "Impact", "Control"])
         f = go.Figure()
-        zz = np.array([[l * i for l in range(1, 6)] for i in range(1, 6)])
-        f.add_heatmap(z=zz, x=list(range(1, 6)), y=list(range(1, 6)), showscale=False, opacity=0.55,
-                      colorscale=[[0, MIST], [0.4, ICE], [0.7, SKY], [1, NEG]])
-        rng = np.random.default_rng(1)
-        jx = risks.Likelihood + rng.uniform(-0.3, 0.3, len(risks))
-        jy = risks.Impact + rng.uniform(-0.3, 0.3, len(risks))
-        f.add_scatter(x=jx, y=jy, mode="markers+text", text=risks.Risk, textposition="top center",
-                      textfont=dict(size=10, color=NAVY), marker=dict(size=12, color=NAVY), hovertext=risks["Conservative control"])
-        f.update_layout(title="Risk heat map", xaxis_title="Likelihood →", yaxis_title="Impact →")
-        show(f, 560)
-        st.dataframe(risks.sort_values("Score", ascending=False), hide_index=True, width="stretch")
+        f.add_heatmap(z=[[l * i for l in range(1, 6)] for i in range(1, 6)], x=list(range(1, 6)), y=list(range(1, 6)),
+                      showscale=False, opacity=0.55, colorscale=[[0, MIST], [0.5, SKY], [1, NEG]])
+        j = np.random.default_rng(1).uniform(-0.3, 0.3, (2, len(risks)))
+        f.add_scatter(x=risks.Likelihood + j[0], y=risks.Impact + j[1], mode="markers+text", text=risks.Risk,
+                      textposition="top center", marker=dict(size=11, color=NAVY), textfont=dict(color="#000"))
+        f.update_layout(title="Likelihood × impact", xaxis_title="Likelihood", yaxis_title="Impact")
+        show(f, 520)
+        st.dataframe(risks, hide_index=True, width="stretch")
     with t2:
-        if not ss.holdings:
-            st.info("Buy some stocks on the Trading Desk to see portfolio health checks.")
+        hdf = holdings_table()
+        if hdf.empty:
+            st.info("Buy something on the Trading Desk or Portfolio Advisor first.")
         else:
-            vals = pd.Series({s: h["qty"] * ltp(s) for s, h in ss.holdings.items()})
-            total = vals.sum() + ss.cash
-            w = vals / total
-            sec_w = w.groupby(UDF.sector).sum()
-            rets = ss.prices[vals.index].pct_change().dropna()
-            port = (rets * (vals / vals.sum())).sum(axis=1)
-            mret = sim50(ss.prices).pct_change().dropna()
-            beta = np.cov(port, mret)[0, 1] / mret.var()
-            vol = port.std() * np.sqrt(252) * 100
+            total = hdf["Value ₹"].sum() + ss.acct["cash"]
+            w = hdf.set_index("Symbol")["Value ₹"] / total
+            secw = hdf.groupby("Sector")["Value ₹"].sum() / total
+            px_ = closes(tuple(hdf.Symbol) + ("^NSEI",), "1y")
+            r = px_.pct_change().dropna(how="all").fillna(0)
+            ww = (hdf.set_index("Symbol")["Value ₹"] / hdf["Value ₹"].sum()).reindex(r.columns).fillna(0)
+            port = (r.drop(columns="^NSEI", errors="ignore") * ww.drop("^NSEI", errors="ignore")).sum(axis=1)
+            mk = r.get("^NSEI", port)
+            beta = np.cov(port, mk)[0, 1] / mk.var() if mk.var() else np.nan
             curve = (1 + port).cumprod()
-            mdd = ((curve / curve.cummax()) - 1).min() * 100
-            var95 = -np.percentile(port, 5) * vals.sum()
-            hhi = ((vals / vals.sum()) ** 2).sum()
-            m = st.columns(5)
-            m[0].metric("Annual volatility", f"{vol:.1f}%")
-            m[1].metric("Beta vs SIM-50", f"{beta:.2f}")
-            m[2].metric("Max drawdown (history)", f"{mdd:.1f}%")
-            m[3].metric("1-day 95% VaR", short_inr(var95))
-            m[4].metric("Effective no. of stocks", f"{1/hhi:.1f}")
+            m = st.columns(4)
+            m[0].metric("Annual volatility", f"{port.std()*np.sqrt(252)*100:.1f}%")
+            m[1].metric("Beta vs Nifty", f"{beta:.2f}")
+            m[2].metric("Max drawdown (1Y)", f"{((curve/curve.cummax())-1).min()*100:.1f}%")
+            m[3].metric("1-day 95% VaR", short_inr(-np.percentile(port, 5) * hdf['Value ₹'].sum()))
+            smax, secmax = LIMITS[profile()]
             checks = pd.DataFrame([
-                ["Largest stock ≤ 10%", f"{w.max()*100:.1f}%", w.max() <= 0.10],
-                ["Largest sector ≤ 30%", f"{sec_w.max()*100:.1f}% ({sec_w.idxmax()})", sec_w.max() <= 0.30],
-                ["Cash buffer ≥ 10%", f"{ss.cash/total*100:.1f}%", ss.cash / total >= 0.10],
-                ["At least 8 stocks", f"{len(vals)}", len(vals) >= 8],
+                [f"Largest stock ≤ {smax}%", f"{w.max()*100:.1f}%", w.max() * 100 <= smax],
+                [f"Largest sector ≤ {secmax}%", f"{secw.max()*100:.1f}% ({secw.idxmax()})", secw.max() * 100 <= secmax],
+                ["Cash ≥ 5%", f"{ss.acct['cash']/total*100:.1f}%", ss.acct["cash"] / total >= 0.05],
+                ["At least 8 holdings", str(len(hdf)), len(hdf) >= 8],
                 ["Beta ≤ 1.0", f"{beta:.2f}", beta <= 1.0],
-                ["Every holding has a stop-loss", f"{sum(1 for h in ss.holdings.values() if h.get('sl'))}/{len(vals)}",
-                 all(h.get("sl") for h in ss.holdings.values())],
-            ], columns=["Conservative rule", "Your value", "Pass"])
+            ], columns=["Rule", "Yours", "Pass"])
             checks["Pass"] = checks["Pass"].map({True: "✅ Pass", False: "⚠️ Review"})
             st.dataframe(checks, hide_index=True, width="stretch")
-            score = int(checks["Pass"].str.contains("Pass").sum() / len(checks) * 10)
-            f = go.Figure(go.Indicator(mode="gauge+number", value=score, title={"text": "Conservative health score /10"},
-                                       gauge=dict(axis=dict(range=[0, 10]), bar=dict(color=ROYAL),
-                                                  steps=[dict(range=[0, 4], color="#FBD9D0"),
-                                                         dict(range=[4, 7], color=ICE),
-                                                         dict(range=[7, 10], color=SKY)])))
-            show(f, 300)
     with t3:
-        alloc = ss.alloc or dict(zip(ASSETS, AGE_GROUPS["31-40"]))
-        st.caption("Uses the allocation from Portfolio Builder (or a 31-40 default). Moves are approximate peak-to-trough "
-                   "changes in INR terms - illustrative, not exact history.")
-        amt = st.number_input("Portfolio size (₹)", 10_000, 100_00_00_000, 25_00_000, step=1_00_000)
-        w = np.array([alloc[a] / 100 for a in ASSETS])
-        res = (STRESS.values @ w)
-        df = pd.DataFrame({"Scenario": STRESS.index, "Portfolio change %": res.round(1),
-                           "Change ₹": [short_inr(v / 100 * amt) for v in res]})
-        eq_only = STRESS["Equity"].values
-        f = go.Figure([go.Bar(name="Your allocation", x=STRESS.index, y=res, marker_color=ROYAL),
-                       go.Bar(name="100% equity", x=STRESS.index, y=eq_only, marker_color=ICE)])
-        f.update_layout(barmode="group", title="Stress test: diversified vs all-equity", yaxis_title="%")
-        show(f, 420)
-        st.dataframe(df, hide_index=True, width="stretch")
-        worst = res.min()
-        st.markdown(f"**Worst case:** {worst:.1f}% ≈ {short_inr(worst/100*amt)}. Ask yourself: could you hold on "
-                    f"without selling? If not, lower equity in Portfolio Builder.")
+        prof = profile()
+        alloc = dict(zip(CLASSES, ALLOC[prof]))
+        stress = pd.DataFrame({"2008 crisis": [-55, 6, 25, -40, -30, 7], "2013 taper tantrum": [-10, -4, 10, 5, -8, 2],
+                               "2020 Covid crash": [-38, 2, 5, -30, -25, 1], "2022 rate shock": [-12, -1, 5, -30, -6, 4]},
+                              index=CLASSES).T
+        res = stress.values @ np.array([alloc[c] / 100 for c in CLASSES])
+        f = go.Figure([go.Bar(name=f"{prof} plan", x=stress.index, y=res, marker_color=ROYAL),
+                       go.Bar(name="100% equity", x=stress.index, y=stress["Equity"], marker_color=ICE)])
+        f.update_layout(barmode="group", title="Approximate fall in each crisis (%)")
+        show(f, 400)
+        st.caption("Approximate peak-to-trough moves in INR terms. Illustrative.")
 
 
 def page_about():
-    banner("About & Disclaimer", "What this app is, and what it is not.")
+    banner("About BlueWave", "Team project - virtual trading and investment planning.")
+    st.markdown("**Team:** " + ", ".join(TEAM))
     st.markdown("""
-- **Educational simulator.** All prices and global series are **simulated** using a factor model. They are not live NSE/BSE data.
-- **Why simulated:** SEBI's circular of 24 May 2024 stops exchanges and intermediaries from sharing real-time prices with
-  virtual-trading or fantasy platforms, and SEBI's November 2024 advisory warns against such platforms.
-  A public version should use simulated or end-of-day/delayed licensed data and give **no cash rewards**.
-- **Not advice.** Allocations, themes and retirement plans are rule-based examples. Talk to a SEBI-registered
-  investment adviser before acting.
-- **Rates** for small-savings schemes are defaults from the Oct-Dec 2026 quarter and are editable.
+- **Live data:** Yahoo Finance via the `yfinance` library (prices, charts, company profiles, ratios, news).
+  NSE/BSE quotes on Yahoo can be delayed by a few minutes. Yahoo data is for personal and educational use.
+- **Company list:** the full NSE equity list (from NSE's public file) plus a search box covering every
+  symbol on Yahoo Finance (NSE `.NS`, BSE `.BO`, US, and other exchanges).
+- **Virtual money only:** no real orders are placed. Accounts are saved in `bluewave_accounts/`.
+- **Not investment advice.** Portfolio suggestions are rule-based examples for learning.
+  Speak to a SEBI-registered investment adviser before investing real money.
 """)
-    st.caption(f"Session started {datetime.now():%d %b %Y %H:%M}. Built with Streamlit + Plotly.")
 
 
-ROUTES = dict(zip(PAGES, [page_trading, page_sectors, page_trends, page_global, page_alts,
-                          page_builder, page_retirement, page_risk, page_about]))
+ROUTES = dict(zip(PAGES, [page_home, page_trading, page_advisor, page_sectors, page_trends, page_global,
+                          page_alts, page_retirement, page_risk, page_about]))
 ROUTES[page]()
