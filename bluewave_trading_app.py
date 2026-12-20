@@ -5,8 +5,9 @@ Team: Aditi Gupta, Prerna Gupta, Vaishali Sarangi, Kavita Srivastava,
       Rutuja Somvanshi, Ranveer Goel
 Faculty guide: Dr. Neha Chhabra
 
-Run:
-    pip install streamlit plotly pandas numpy yfinance scikit-learn statsmodels scipy openpyxl
+Run locally:
+    pip install -r requirements.txt
+    (or: pip install streamlit plotly pandas numpy yfinance scikit-learn statsmodels scipy openpyxl)
     streamlit run bluewave_trading_app.py
 
 Notes
@@ -20,6 +21,7 @@ Notes
 """
 
 import json
+import time
 import re
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -107,6 +109,7 @@ div[data-testid="stMetric"] {{background:#FFFFFF;border:1px solid #CFE0F7;border
 .bw-card {{background:#FFFFFF;border:1px solid #CFE0F7;border-radius:12px;padding:12px 16px;margin-bottom:10px;}}
 .bw-tag {{display:inline-block;background:{MIST};color:{DEEP} !important;border-radius:999px;padding:2px 10px;
   margin:2px;font-size:.78rem;font-weight:600;}}
+.bw-nav {{height:128px;overflow:hidden;}}
 .bw-member {{background:{MIST};border:1px solid #CFE0F7;border-radius:12px;padding:14px;text-align:center;
   font-weight:600;font-size:1.05rem;}}
 .stButton>button, .stDownloadButton>button {{background:{ROYAL};border:0;border-radius:8px;}}
@@ -278,10 +281,108 @@ def closes(symbols, period="1y", interval="1d"):
     return c.dropna(how="all", axis=1).ffill()
 
 
+class _NoData(Exception):
+    """Raised inside cached functions so that failed Yahoo calls are NOT cached."""
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
-def info(sym):
+def _info_yahoo(sym):
+    for attempt in range(2):
+        try:
+            i = yf.Ticker(sym).info or {}
+        except Exception:
+            i = {}
+        if len(i) > 5 and (i.get("longName") or i.get("shortName") or i.get("marketCap")):
+            return i
+        time.sleep(1.0)
+    raise _NoData(sym)
+
+
+def _row(df, keys):
+    if df is None or getattr(df, "empty", True):
+        return None
+    for k in keys:
+        if k in df.index:
+            r = pd.to_numeric(df.loc[k], errors="coerce").dropna()
+            if len(r):
+                return r.sort_index(ascending=False)
+    return None
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def _info_backup(sym):
+    """Rebuild the key facts and ratios from financial statements, price history and fast quote data.
+    Used when Yahoo's company-profile service is blocked (common on cloud servers)."""
+    t = yf.Ticker(sym)
+    out = {"_source": "backup"}
     try:
-        return yf.Ticker(sym).info or {}
+        fi = t.fast_info
+        out.update(currency=fi.currency, marketCap=fi.market_cap, fiftyTwoWeekHigh=fi.year_high,
+                   fiftyTwoWeekLow=fi.year_low)
+    except Exception:
+        pass
+    q = quote(sym)
+    price = q["last"] if q else None
+    try:
+        inc, bs = t.income_stmt, t.balance_sheet
+    except Exception:
+        inc = bs = None
+    ni, rev = _row(inc, ["Net Income", "Net Income Common Stockholders"]), _row(inc, ["Total Revenue", "Operating Revenue"])
+    opi = _row(inc, ["Operating Income"])
+    eq = _row(bs, ["Stockholders Equity", "Common Stock Equity", "Total Equity Gross Minority Interest"])
+    ta, debt = _row(bs, ["Total Assets"]), _row(bs, ["Total Debt"])
+    ca, cl = _row(bs, ["Current Assets"]), _row(bs, ["Current Liabilities"])
+    sh = _row(bs, ["Ordinary Shares Number", "Share Issued"])
+    v = lambda r, k=0: float(r.iloc[k]) if r is not None and len(r) > k else None
+    div = lambda a, b: a / b if a is not None and b not in (None, 0) else None
+    out.update(returnOnEquity=div(v(ni), v(eq)), returnOnAssets=div(v(ni), v(ta)), profitMargins=div(v(ni), v(rev)),
+               operatingMargins=div(v(opi), v(rev)), currentRatio=div(v(ca), v(cl)),
+               revenueGrowth=div(v(rev), v(rev, 1)) - 1 if div(v(rev), v(rev, 1)) else None)
+    if v(ni, 1) and v(ni, 1) > 0 and v(ni) is not None:
+        out["earningsGrowth"] = v(ni) / v(ni, 1) - 1
+    if debt is not None and v(eq):
+        out["debtToEquity"] = v(debt) / v(eq) * 100
+    eps, bvps = div(v(ni), v(sh)), div(v(eq), v(sh))
+    out.update(trailingEps=eps, bookValue=bvps)
+    if price:
+        if eps and eps > 0:
+            out["trailingPE"] = price / eps
+        if bvps and bvps > 0:
+            out["priceToBook"] = price / bvps
+        if v(sh) and not out.get("marketCap"):
+            out["marketCap"] = price * v(sh)
+        if v(rev) and out.get("marketCap"):
+            out["priceToSalesTrailing12Months"] = out["marketCap"] / v(rev)
+    h = history(sym, "1y", "1d")
+    if not h.empty:
+        out.setdefault("fiftyTwoWeekHigh", float(h.High.max()))
+        out.setdefault("fiftyTwoWeekLow", float(h.Low.min()))
+        bench = history("^NSEI" if sym.endswith((".NS", ".BO")) else "^GSPC", "1y", "1d")
+        if not bench.empty:
+            r = pd.concat([h.Close.pct_change(), bench.Close.pct_change()], axis=1).dropna()
+            if len(r) > 60 and r.iloc[:, 1].var() > 0:
+                out["beta"] = float(np.cov(r.iloc[:, 0], r.iloc[:, 1])[0, 1] / r.iloc[:, 1].var())
+    try:
+        hit = next((x for x in yf.Search(sym, max_results=5, news_count=0).quotes if x.get("symbol") == sym), {})
+        out.update(shortName=hit.get("shortname"), longName=hit.get("longname"),
+                   sector=hit.get("sectorDisp") or hit.get("sector"), industry=hit.get("industryDisp") or hit.get("industry"),
+                   exchange=hit.get("exchDisp"))
+    except Exception:
+        pass
+    out = {k: val for k, val in out.items() if val is not None}
+    if len(out) <= 2:
+        raise _NoData(sym)
+    return out
+
+
+def info(sym):
+    """Company profile + ratios. Yahoo's profile first; if blocked, a backup built from statements."""
+    try:
+        return _info_yahoo(sym)
+    except Exception:
+        pass
+    try:
+        return _info_backup(sym)
     except Exception:
         return {}
 
@@ -582,12 +683,8 @@ def page_home():
     st.subheader("Our team")
     cols = st.columns(3)
     for i, m in enumerate(TEAM):
-        link = TEAM_LINKS.get(m)
-        extra = f'<br><a href="{link}" target="_blank" style="font-size:.85rem;color:{ROYAL} !important;">LinkedIn ↗</a>' if link else ""
-        cols[i % 3].markdown(f'<div class="bw-member">👤 {m}{extra}</div><br>', unsafe_allow_html=True)
-    st.markdown(f'<div class="bw-card" style="text-align:center"><b>Faculty guide:</b> {FACULTY[0]} · '
-                f'<a href="{FACULTY[1]}" target="_blank" style="color:{ROYAL} !important;">LinkedIn ↗</a></div>',
-                unsafe_allow_html=True)
+        cols[i % 3].markdown(f'<div class="bw-member">👤 {m}</div><br>', unsafe_allow_html=True)
+    st.markdown(f'<div class="bw-member">🎓 {FACULTY[0]}</div><br>', unsafe_allow_html=True)
     st.subheader("Live market")
     market_strip()
     st.subheader("Explore the app")
@@ -607,7 +704,7 @@ def page_home():
     cols = st.columns(3)
     for i, (p, d) in enumerate(desc.items()):
         with cols[i % 3]:
-            card(f"<b>{p}</b><br><small>{d}</small>")
+            st.markdown(f'<div class="bw-card bw-nav"><b>{p}</b><br><small>{d}</small></div>', unsafe_allow_html=True)
             st.button(f"Open {p.split(' ', 1)[1]}", key=f"go_{i}", on_click=go_to, args=(p,), width="stretch")
 
 
@@ -645,14 +742,18 @@ def ratio_rows(i):
 def company_panel(sym):
     i = info(sym)
     if not i:
-        st.info("Company details are not available from Yahoo for this symbol.")
+        st.warning("Yahoo did not send company details just now. Yahoo often limits requests from cloud "
+                   "servers - wait a minute and press 🔄 Refresh live data in the sidebar.")
         return
-    st.subheader(f"About {i.get('longName') or i.get('shortName') or sym}")
+    st.subheader(f"About {i.get('longName') or i.get('shortName') or name_of(sym)}")
+    if i.get("_source") == "backup":
+        st.caption("Yahoo's company profile was unavailable, so these ratios were calculated from the company's "
+                   "latest annual financial statements and live price. The description will appear when Yahoo responds.")
     c1, c2 = st.columns([3, 2])
     with c1:
         st.markdown(tags([x for x in [i.get("sector"), i.get("industry"), i.get("country"),
                                       i.get("exchange"), i.get("currency")] if x]), unsafe_allow_html=True)
-        st.write(i.get("longBusinessSummary") or "No description available.")
+        st.write(i.get("longBusinessSummary") or "Description not available from Yahoo right now.")
         if i.get("website"):
             st.markdown(f"Website: [{i['website']}]({i['website']})")
     with c2:
@@ -1594,7 +1695,10 @@ def page_sector_builder():
                             if it["symbol"] == s_ and q_ > 0:
                                 it["qty"] += q_
                     save_account()
-                    st.success(f"Added to {done} holdings.") if done else st.warning("Amount too small to buy whole shares.")
+                    if done:
+                        st.success(f"Added to {done} holdings.")
+                    else:
+                        st.warning("Amount too small to buy whole shares.")
                     for m_ in fails:
                         st.error(m_)
                 if st.button("Delete basket (keeps the shares)", key=f"del_{bn}"):
@@ -1632,11 +1736,14 @@ def add_overlays(fig, close, chosen, row=1, col=1):
 
 def need_libs():
     try:
+        import scipy  # noqa: F401
         import sklearn  # noqa: F401
         import statsmodels  # noqa: F401
         return True
     except ImportError:
-        st.error("This feature needs extra libraries. Run: pip install scikit-learn statsmodels scipy")
+        st.error("This feature needs scikit-learn, statsmodels and scipy. Locally: pip install -r requirements.txt. "
+                 "On Streamlit Cloud: add requirements.txt (from the project) to the same GitHub folder as the app "
+                 "and reboot the app.")
         return False
 
 
@@ -2197,6 +2304,8 @@ VOL_CAP = {"Very conservative": 0.10, "Conservative": 0.14, "Moderate": 0.18, "G
 
 def optimiser_lab():
     st.markdown("Find the best mix of assets using **mean-variance optimisation** (Markowitz) on live Yahoo prices.")
+    if not need_libs():
+        return
     opts = list(PROJECT_BANKS.values()) + [s for s in NIFTY50 if s not in PROJECT_BANKS.values()] + \
         ["NIFTYBEES.NS", "GOLDBEES.NS", "GILT5YBEES.NS", "LIQUIDBEES.NS", "MON100.NS", "EMBASSY.NS"]
     c1, c2 = st.columns([3, 1])
@@ -2290,7 +2399,10 @@ def optimiser_lab():
             if q and w_ > 0.001:
                 buys.append((s_, int(amt * w_ // (q["last"] * fx_inr(q["currency"])))))
         done, fails = buy_basket(buys, profile(), note="Optimised portfolio")
-        st.success(f"Bought {done} assets.") if done else st.warning("Amount too small for whole shares.")
+        if done:
+            st.success(f"Bought {done} assets.")
+        else:
+            st.warning("Amount too small for whole shares.")
         for m_ in fails:
             st.error(m_)
 
@@ -2916,7 +3028,10 @@ def page_retirement():
     f.update_layout(title=f"Corpus balance (blended return {wr*100:.2f}%)", xaxis_title="Age")
     show(f, 340)
     end = next((xs[i] for i, b in enumerate(ys) if b <= 0), None)
-    (st.error(f"Money runs out around age {end}.") if end else st.success(f"Money lasts beyond age {life}."))
+    if end:
+        st.error(f"Money runs out around age {end}.")
+    else:
+        st.success(f"Money lasts beyond age {life}.")
 
 
 def page_risk():
