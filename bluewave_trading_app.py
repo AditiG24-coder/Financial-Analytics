@@ -3,9 +3,10 @@ BlueWave - Virtual Trading with LIVE Yahoo Finance data
 =======================================================
 Team: Aditi Gupta, Prerna Gupta, Vaishali Sarangi, Kavita Srivastava,
       Rutuja Somvanshi, Ranveer Goel
+Faculty guide: Dr. Neha Chhabra
 
 Run:
-    pip install streamlit plotly pandas numpy yfinance
+    pip install streamlit plotly pandas numpy yfinance scikit-learn statsmodels scipy openpyxl
     streamlit run bluewave_trading_app.py
 
 Notes
@@ -58,6 +59,13 @@ POS, NEG = "#0F9D58", "#D93025"
 BLUES = [ROYAL, SKY, NAVY, AZURE, ICE, "#7FB2E5", "#3D5A80", "#98C1D9", DEEP, "#5B8DEF"]
 TEAM = ["Aditi Gupta", "Prerna Gupta", "Vaishali Sarangi", "Kavita Srivastava",
         "Rutuja Somvanshi", "Ranveer Goel"]
+TEAM_LINKS = {"Aditi Gupta": "https://www.linkedin.com/in/aditi-gupta-b31b84287/",
+              "Prerna Gupta": "https://www.linkedin.com/in/prernagupta9897/",
+              "Vaishali Sarangi": "https://www.linkedin.com/in/vaishalisar/",
+              "Kavita Srivastava": "https://www.linkedin.com/in/kavita-srivastava-207093286/",
+              "Rutuja Somvanshi": None,
+              "Ranveer Goel": "https://www.linkedin.com/in/ranveer-goel-772a82176/"}
+FACULTY = ("Dr. Neha Chhabra", "https://www.linkedin.com/in/neha-chhabra-roy-5a522938/")
 
 pio.templates["bluewave"] = go.layout.Template(layout=dict(
     colorway=BLUES, font=dict(family="Inter, Segoe UI, sans-serif", color="#000000", size=13),
@@ -519,7 +527,7 @@ def holdings_table():
 # ----------------------------------------------------------------------------
 # 5. NAVIGATION
 # ----------------------------------------------------------------------------
-PAGES = ["🏠 Home", "💹 Trading Desk", "🧭 Portfolio Advisor", "🧱 Sector Builder", "📊 Sector Analysis", "📈 Market Trends",
+PAGES = ["🏠 Home", "💹 Trading Desk", "🧭 Portfolio Advisor", "🧱 Sector Builder", "🏦 Bank Research", "📊 Sector Analysis", "📈 Market Trends",
          "🌍 Global News → India", "💎 Alternative Investments", "🏖️ Retirement Planner",
          "🛡️ Risk Map", "ℹ️ About"]
 if "nav" not in ss:
@@ -574,16 +582,22 @@ def page_home():
     st.subheader("Our team")
     cols = st.columns(3)
     for i, m in enumerate(TEAM):
-        cols[i % 3].markdown(f'<div class="bw-member">👤 {m}</div><br>', unsafe_allow_html=True)
+        link = TEAM_LINKS.get(m)
+        extra = f'<br><a href="{link}" target="_blank" style="font-size:.85rem;color:{ROYAL} !important;">LinkedIn ↗</a>' if link else ""
+        cols[i % 3].markdown(f'<div class="bw-member">👤 {m}{extra}</div><br>', unsafe_allow_html=True)
+    st.markdown(f'<div class="bw-card" style="text-align:center"><b>Faculty guide:</b> {FACULTY[0]} · '
+                f'<a href="{FACULTY[1]}" target="_blank" style="color:{ROYAL} !important;">LinkedIn ↗</a></div>',
+                unsafe_allow_html=True)
     st.subheader("Live market")
     market_strip()
     st.subheader("Explore the app")
     desc = {
         "💹 Trading Desk": "Buy and sell any Yahoo-listed stock with virtual money at live prices. Company profile and key ratios.",
-        "🧭 Portfolio Advisor": "Answer 7 questions. Get a portfolio built for your risk profile and invest it in one click.",
+        "🧭 Portfolio Advisor": "Risk quiz, advice by profile, and portfolio optimisation (efficient frontier) for 1-5 years.",
         "🧱 Sector Builder": "Pick one or many sectors. BlueWave builds a basket that fits your risk profile.",
+        "🏦 Bank Research": "Our FA project: 4 banks' data, logistic regression / decision tree / random forest, and ARDL.",
         "📊 Sector Analysis": "Live NSE sector indices: returns, ranking, risk vs return.",
-        "📈 Market Trends": "Theme momentum, trend scanner and technical indicators.",
+        "📈 Market Trends": "Trend scanner, SMA/EMA indicators, ML price prediction and algo-trading backtests.",
         "🌍 Global News → India": "Live world news and how global markets move Indian sectors.",
         "💎 Alternative Investments": "Gold, REITs, InvITs, G-Secs and more - with live prices.",
         "🏖️ Retirement Planner": "Corpus needed, SIP required and a fixed-income plan.",
@@ -778,6 +792,8 @@ def page_trading():
                 st.success(f"Limit {side} {qty} {sym} @ {limit} placed. It fills when the live price reaches it.")
     with right:
         per = st.radio("Period", ["1D", "5D", "1M", "6M", "1Y", "5Y"], index=4, horizontal=True)
+        ovl = st.multiselect("Moving averages (SMA = simple, EMA = exponential)", OVERLAYS,
+                             default=["SMA 20", "SMA 50", "EMA 20"], key="td_ovl")
         p, iv = {"1D": ("1d", "5m"), "5D": ("5d", "15m"), "1M": ("1mo", "1d"), "6M": ("6mo", "1d"),
                  "1Y": ("1y", "1d"), "5Y": ("5y", "1wk")}[per]
         d = history(sym, p, iv)
@@ -787,13 +803,10 @@ def page_trading():
             f = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22], vertical_spacing=0.03)
             f.add_candlestick(x=d.index, open=d.Open, high=d.High, low=d.Low, close=d.Close, name=sym,
                               increasing_line_color=ROYAL, decreasing_line_color=NEG, row=1, col=1)
-            if iv in ("1d", "1wk"):
-                for n, col in [(20, SKY), (50, NAVY)]:
-                    f.add_scatter(x=d.index, y=d.Close.rolling(n).mean(), name=f"{n}-period avg",
-                                  line=dict(color=col, width=1.4), row=1, col=1)
+            add_overlays(f, d.Close, ovl)
             f.add_bar(x=d.index, y=d.Volume, marker_color=ICE, name="Volume", row=2, col=1)
             f.update_layout(title=f"{sym} · {per} (live from Yahoo)", xaxis_rangeslider_visible=False,
-                            showlegend=False)
+                            legend=dict(orientation="h", y=1.08))
             show(f, 470)
 
     st.subheader("Your holdings (live)")
@@ -1170,8 +1183,13 @@ def compare_profiles():
 
 
 def page_advisor_full():
-    page_advisor()
-    compare_profiles()
+    t1, t2, t3 = st.tabs(["Risk profile & plan", "Compare profiles", "📐 Optimise portfolio (1-5 yrs)"])
+    with t1:
+        page_advisor()
+    with t2:
+        compare_profiles()
+    with t3:
+        optimiser_lab()
 
 
 # -------------------------- Sector Portfolio Builder ------------------------
@@ -1585,6 +1603,965 @@ def page_sector_builder():
                     st.rerun()
 
 
+# =================== ANALYTICS: indicators, ML, ARDL, optimisation, algo trading ===================
+PROJECT_BANKS = {"Bank of Baroda": "BANKBARODA.NS", "Bank of India": "BANKINDIA.NS",
+                 "Punjab National Bank": "PNB.NS", "UCO Bank": "UCOBANK.NS"}
+RF_RATE = 6.5  # % a year, used for Sharpe ratios (editable where shown)
+
+
+def sma(s, n):
+    return s.rolling(n).mean()
+
+
+def ema(s, n):
+    return s.ewm(span=n, adjust=False).mean()
+
+
+OVERLAYS = ["SMA 20", "SMA 50", "SMA 200", "EMA 12", "EMA 20", "EMA 26", "EMA 50"]
+OV_COL = {"SMA 20": SKY, "SMA 50": NAVY, "SMA 200": "#7F7F7F", "EMA 12": "#F2A541", "EMA 20": "#C9A227",
+          "EMA 26": "#E4572E", "EMA 50": "#8E44AD"}
+
+
+def add_overlays(fig, close, chosen, row=1, col=1):
+    for o in chosen:
+        kind, n = o.split()
+        line = sma(close, int(n)) if kind == "SMA" else ema(close, int(n))
+        fig.add_scatter(x=close.index, y=line, name=o, line=dict(color=OV_COL[o], width=1.5,
+                        dash="solid" if kind == "SMA" else "dot"), row=row, col=col)
+
+
+def need_libs():
+    try:
+        import sklearn  # noqa: F401
+        import statsmodels  # noqa: F401
+        return True
+    except ImportError:
+        st.error("This feature needs extra libraries. Run: pip install scikit-learn statsmodels scipy")
+        return False
+
+
+# ------------------------------ Project bank data ------------------------------
+FA_EMBEDDED = """Bank,FY,Total Assets (₹ Cr),Total Deposits (₹ Cr),Gross Advances (₹ Cr),Total Equity (₹ Cr),Net Profit (₹ Cr),ROA (%),ROE (%),NIM (%),Cost-to-Income (%),GNPA (%),NNPA (%),PCR (%),CRAR (%),CET1 (%),Loan-to-Deposit (%),LCR (%),Market Cap (₹ Cr),Annual Stock Return (%),Stock Volatility (%),Equity Beta,P/B (x),Operating Expenses (₹ Cr),Net Interest Income (₹ Cr),Non-interest Income (₹ Cr),Customer Complaints (No.),Fraud Cases (No.),Fraud Amount (₹ Cr)
+Bank of Baroda,2017,719221,617257,416901,,1814.98,0.2574,4.2421,2.19,45.37,10.4054,4.72,,12.8,9.64,67.5409,128.58,39850.4,17.6531,,,0.9253,,,,48504,,
+Bank of Baroda,2018,747805,607451,470939,,-1887.11,-0.2573,-4.2107,2.43,45.51,12.1163,5.49,,12.87,10.08,77.527,108.09,37645.7,-17.7219,,,0.8084,,,,1.05604e+06,,
+Bank of Baroda,2019,819672,665589,516838,,1100.1,0.1404,2.1664,2.72,45.14,9.50143,3.33,,14.52,11.6,77.6513,120.69,34034.6,-9.59241,,,0.6189,,,,1.21486e+06,,
+Bank of Baroda,2020,1.19994e+06,973228,754345,,927.751,0.0919,1.4153,2.72,50.13,9.32793,3.13,,13.87,10.1,77.5095,136.12,24816.3,-58.3754,,,0.3261,,,,1.77192e+06,,
+Bank of Baroda,2021,1.20268e+06,995910,768113,,1547.67,0.1288,1.953,2.71,50.47,8.8405,3.09,,15.74,11.8,77.1268,128.56,38421.1,38.3754,,,0.4663,,,,1.89942e+06,,
+Bank of Baroda,2022,1.34014e+06,1.0758e+06,842152,,7849.69,0.6174,9.0093,3.03,53.23,6.54611,1.72,,16.47,12.34,78.2811,128.2,57864.9,50.6073,,,0.6299,,,,863867,,
+Bank of Baroda,2023,1.52588e+06,1.23468e+06,963652,,14905.2,1.0401,15.1381,3.31,50.37,3.92819,0.89,,16.73,12.83,78.0486,135.36,87549.2,51.2993,,,0.8334,,,,957938,,
+Bank of Baroda,2024,1.65478e+06,1.3518e+06,1.08898e+06,,18767.4,1.1801,16.6994,3.18,47.77,3.01668,0.68,,16.68,13.02,80.5579,120.62,136911,56.3814,,,1.1437,,,,1.04442e+06,,
+Bank of Baroda,2025,1.86177e+06,1.49669e+06,1.23724e+06,,20716.3,1.1782,15.5636,3.02,49.21,2.34897,0.58,,17.19,14.28,82.6652,123.17,118493,-13.452,,,0.8088,,,,534900,,
+Bank of Baroda,2026,2.1015e+06,1.6759e+06,1.44046e+06,,19846.4,1.0015,12.707,2.89,53.18,1.96961,0.45,,15.82,13.16,85.9516,127,128381,8.34464,,,0.774,,,,528317,,
+Bank of India,2016,616629,515722,381596,33345.7,-6204.3,-1,-18.84,2.06,48.82,13.18,7.79,51.14,12.37,,73.99,,7924.6,-49.07,,22.03,0.24,7575.9,11864.1,3655,,,
+Bank of India,2017,632026,542352,393788,33629.3,-1470.1,-0.24,-4.39,2.12,44.87,13.22,6.9,61.47,12.62,7.71,72.61,110.77,14703,43.48,,3.93,0.44,8435.8,12013.4,6785.4,,,
+Bank of India,2018,615184,522997,358486,36756.5,-5961.3,-0.96,-16.94,1.89,48.71,17.41,8.26,65.85,13.54,8.52,68.54,,18060.7,-25.64,,3.13,0.49,8026.7,10641.5,5838.4,,,
+Bank of India,2019,630884,522555,358782,47651.9,-5426.6,-0.87,-12.86,2.43,45.21,16.93,5.61,76.95,14.86,11.71,68.66,123.52,28777.9,0.68,,29.52,0.6,8617.2,13809.2,5252.5,,,
+Bank of India,2020,663019,557386,385090,45073.1,-3051,-0.47,-6.58,2.62,44.21,16,3.88,83.75,13.74,10.55,69.09,132.58,10571.9,-69.06,,0.51,0.23,9819.3,15413.6,6794.6,,,
+Bank of India,2021,732790,629098,374315,49980.2,2082.8,0.3,4.38,2.34,55.06,15.12,3.35,86.24,15.55,12.16,59.5,229.78,22241.9,110.39,,-5.81,0.45,12074.2,14455.1,7474,,,
+Bank of India,2022,743131,629981,456846,56521.9,3492.6,0.47,6.56,2.16,54.8,10.01,2.34,87.76,17.65,14.65,72.52,212.83,18820.2,-32.42,,0.76,0.33,12170.1,14213.1,7994.9,,,
+Bank of India,2023,826036,672194,516350,60432.9,3838,0.49,6.56,2.83,51.89,7.33,1.66,89.68,16.91,14.25,76.82,181.3,30641.9,70.11,,12.67,0.51,14373.5,20512.3,7189.9,,,
+Bank of India,2024,924280,740611,568878,70581.3,6564.5,0.75,10.02,2.9,51.8,4.98,1.22,90.59,17.69,14.98,76.81,153.12,62394.3,88.61,,0.56,0.88,15306.2,23330.2,6219.5,,,
+Bank of India,2025,1.05642e+06,819806,669909,80725.8,9548.3,0.96,12.62,2.71,72.38,3.27,0.82,92.39,18.48,15.59,81.72,118.62,48768.2,-20.06,,-1.38,0.6,24478,24744.1,9074.2,,,
+Bank of India,2026,1.17955e+06,930973,775708,89958.5,10306.3,0.92,12.08,2.44,51.4,1.98,0.56,93.57,18.01,15.05,83.32,116.33,62383.1,32.52,,2.07,0.69,18250.6,25503.2,10006.8,,,
+Punjab National Bank,2017,720331,621704,441536,,1325,0.19,3.3,2.38,39.17,12.53,7.81,,11.66,7.87,71.02,143.16,31928.7,76.98,,,0.85,,,,628158,,
+Punjab National Bank,2018,765830,642226,471347,,-12282,-1.6,-29.53,2.16,56.75,18.38,11.24,,9.2,5.95,73.39,111.23,26302.8,-36.42,51.6,,0.7,,,,1.35548e+06,,
+Punjab National Bank,2019,774949,676030,506369,,-9975,-1.25,-23.24,2.41,47.03,15.5,6.56,,9.73,6.2,74.9,121.27,43977.8,0.21,39.6,,1.07,,,,1.99343e+06,,
+Punjab National Bank,2020,830666,703846,517671,,336,0.04,0.63,2.3,44.82,14.21,5.78,,14.14,10.69,73.55,182.02,21803.9,-66.13,47.3,,0.59,,,,1.32829e+06,,
+Punjab National Bank,2021,1.26063e+06,1.10633e+06,739407,,2022,0.15,3.88,2.88,47.82,14.12,5.73,,14.32,10.61,66.83,190.97,38409.2,13.29,50,,0.69,,,,1.30625e+06,,
+Punjab National Bank,2022,1.3148e+06,1.14622e+06,785104,,3457,0.26,5.96,2.71,49.38,11.78,4.8,,14.5,,68.5,,38590,-4.37,,,0.64,,,,,,
+Punjab National Bank,2023,1.46183e+06,1.28116e+06,884681,,2507,0.18,3.94,3.06,51.69,8.74,2.72,,15.5,11.22,69.05,162.29,51306.6,32.95,,,0.77,,,,1.35504e+06,289,1809.1
+Punjab National Bank,2024,1.56184e+06,1.36971e+06,983325,,8245,0.54,11.66,3.09,53.37,5.73,0.73,,15.97,11.04,71.79,141.61,136964,166.95,36.5,,1.84,,,,1.1302e+06,7112,1803.59
+Punjab National Bank,2025,1.81817e+06,1.56662e+06,1.11664e+06,,16630,0.97,19.33,2.93,54.59,3.95,0.4,,17.01,12.33,71.28,133.03,110501,-22.73,,,1.13,,,,,2920,4416
+Punjab National Bank,2026,1.98589e+06,1.71113e+06,1.25856e+06,,16904,0.89,15.67,2.57,51.79,2.95,0.29,,17.74,13.62,73.55,125.76,115594,4.61,,,0.98,,,,574498,544,10551.6
+UCO Bank,2017,231340,201285,131655,11603.5,-1850.67,-0.75,-14.644,1.96,50.67,17.12,8.94,61.17,10.93,7.64,65.41,,5638.42,-6.83,31.44,0.97,0.4421,3005.19,3816.78,2114.49,18991,58,688.69
+UCO Bank,2018,216056,181849,123990,9825.18,-4436.37,-1.88,-32.0192,1.79,68.57,24.64,13.1,61.38,10.94,8.23,68.18,200.91,4985.62,-40.25,37.87,1.11,0.3333,2911.49,3124.72,1121,21737,74,1232.78
+UCO Bank,2019,230484,197907,119573,13794.4,-4321.08,-1.84,-26.716,2.52,52.61,25,9.72,74.93,10.7,8.64,60.42,213.18,10196,-12.96,41.79,0.6,0.5863,3064.42,4311.15,1513.51,21470,99,2461.36
+UCO Bank,2020,235908,193203,114961,19209.6,-2436.83,-0.96,-13.3158,2.69,39.28,16.77,5.45,85.46,11.7,8.98,59.5,187.5,8976.1,-51.86,51.62,0.45,0.4673,3127.89,5092.27,2871.21,23067,118,5384.48
+UCO Bank,2021,253336,205919,118405,20006.4,167.03,0.06,0.7989,2.58,55.13,9.59,3.94,88.4,13.74,11.14,57.5,229.9,10910.2,21.55,50.81,0.35,0.4826,4754.81,5479.7,3424.17,18385,379,3336.96
+UCO Bank,2022,267784,224073,129777,23593.5,929.76,0.34,4.025,2.55,49.89,7.89,2.7,91.44,13.74,10.97,57.92,217.45,14167.8,7.73,32.75,0.59,0.6005,4776.32,6472.95,3100.81,16220,114,611.53
+UCO Bank,2023,300863,249338,161629,25764.5,1862.34,0.62,7.5462,2.87,55.94,4.78,1.29,94.5,16.51,13.51,64.82,191.96,29053,105.06,50.75,0.61,1.1276,5510.92,7343.13,2508.46,34146,219,1163.45
+UCO Bank,2024,323691,263130,186877,27356.8,1653.74,0.56,6.2263,2.92,59.74,3.46,0.89,95.38,16.98,14.14,71.02,164.85,62410.1,114.81,51.63,1.43,2.2813,6790.06,8100.78,3265.53,103636,171,149.47
+UCO Bank,2025,362481,293542,219985,31004.9,2444.99,0.76,8.3788,3.08,56.99,2.69,0.5,96.69,18.49,16.03,74.94,132.7,44766.2,-31.24,42.63,1.42,1.4438,7999.41,9630.08,4406.63,83127,139,338.74
+UCO Bank,2026,395858,327563,262751,33249.2,2767.86,0.79,8.6154,3.03,52.92,2.17,0.27,97.79,18.61,16.36,80.21,121.7,28151.3,-36.3,30.86,1.23,0.8467,7227.07,10196.4,3459.63,121336,429,823.59"""
+FA_KEYS = {"assets": "Total Assets (₹ Cr)", "deposits": "Total Deposits (₹ Cr)", "advances": "Gross Advances (₹ Cr)",
+           "equity": "Total Equity (₹ Cr)", "profit": "Net Profit (₹ Cr)", "roa": "ROA (%)", "roe": "ROE (%)",
+           "nim": "NIM (%)", "cti": "Cost-to-Income (%)", "gnpa": "GNPA (%)", "nnpa": "NNPA (%)", "pcr": "PCR (%)",
+           "crar": "CRAR (%)", "cet1": "CET1 (%)", "ldr": "Loan-to-Deposit (%)", "lcr": "LCR (%)",
+           "mcap": "Market Cap (₹ Cr)", "ret": "Annual Stock Return (%)", "vol": "Stock Volatility (%)",
+           "beta": "Equity Beta", "pb": "P/B (x)", "opex": "Operating Expenses (₹ Cr)",
+           "nii": "Net Interest Income (₹ Cr)", "nonii": "Non-interest Income (₹ Cr)",
+           "complaints": "Customer Complaints (No.)", "fraud_n": "Fraud Cases (No.)", "fraud_amt": "Fraud Amount (₹ Cr)"}
+FA_ALIASES = [("total assets", "assets"), ("total deposits", "deposits"), ("gross advances", "advances"),
+              ("gross loans", "advances"), ("total equity", "equity"), ("net profit", "profit"),
+              ("net income", "profit"), ("roa", "roa"), ("return on assets", "roa"), ("roe", "roe"),
+              ("return on equity", "roe"), ("nim", "nim"), ("net interest margin", "nim"),
+              ("cost-to-income", "cti"), ("gnpa", "gnpa"), ("gross npa", "gnpa"), ("nnpa", "nnpa"),
+              ("net npa", "nnpa"), ("provision coverage", "pcr"), ("crar", "crar"), ("capital adequacy", "crar"),
+              ("cet1", "cet1"), ("loan-to-deposit", "ldr"), ("lcr", "lcr"), ("liquidity coverage", "lcr"),
+              ("market cap", "mcap"), ("annual stock return", "ret"), ("stock volatility", "vol"),
+              ("annualized stock volatility", "vol"), ("equity beta", "beta"), ("p/b", "pb"),
+              ("price-to-book", "pb"), ("operating expenses", "opex"), ("net interest income", "nii"),
+              ("non-interest income", "nonii"), ("customer complaints", "complaints"),
+              ("total customer complaints", "complaints"), ("fraud cases", "fraud_n"),
+              ("reported fraud cases", "fraud_n"), ("fraud amount", "fraud_amt"), ("reported fraud amount", "fraud_amt")]
+
+
+def _fa_key(label):
+    s, best = str(label or "").strip().lower(), None
+    for a, k in FA_ALIASES:
+        if s.startswith(a) and (best is None or len(a) > len(best[0])):
+            best = (a, k)
+    return best[1] if best else None
+
+
+def _fa_num(v):
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(str(v).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return np.nan
+
+
+def _fy_end(v):
+    m = re.search(r"(\d{4})\s*[-–]\s*(\d{2,4})", str(v))
+    if m:
+        y2 = m.group(2)
+        return int(m.group(1)[:2] + y2) if len(y2) == 2 else int(y2)
+    m = re.search(r"(\d{4})", str(v))
+    return int(m.group(1)) if m else None
+
+
+def parse_fa_workbook(src):
+    """Read the FA project template: banks stored as long tables, inside the data dictionary,
+    or as a transposed variable-by-year block. Returns one tidy Bank x Fiscal-year table."""
+    import openpyxl
+    ws = openpyxl.load_workbook(src, data_only=True).active
+    grid = [[c.value for c in row] for row in ws.iter_rows()]
+    R, C = len(grid), max(len(r) for r in grid)
+    cell = lambda r, c: grid[r][c] if 0 <= r < R and c < len(grid[r]) else None
+    recs = []
+    for r in range(R):                                   # long tables
+        row = [str(x).strip() if x is not None else "" for x in grid[r]]
+        if "Bank" in row and "Fiscal Year" in row:
+            bi, fi = row.index("Bank"), row.index("Fiscal Year")
+            cols = {c: _fa_key(row[c]) for c in range(len(row)) if _fa_key(row[c])}
+            rr = r + 1
+            while rr < R and cell(rr, bi) and _fy_end(cell(rr, fi)):
+                rec = {"Bank": str(cell(rr, bi)).strip(), "FY": _fy_end(cell(rr, fi))}
+                rec.update({k: _fa_num(cell(rr, c)) for c, k in cols.items()})
+                recs.append(rec)
+                rr += 1
+    for r in range(R):                                   # data dictionary with values to the right
+        if str(cell(r, 0)).strip() == "ID01":
+            for c in range(5, C):
+                if isinstance(cell(r, c), str) and _fy_end(cell(r + 1, c)):
+                    rec, rr = {"Bank": cell(r, c).strip(), "FY": _fy_end(cell(r + 1, c))}, r + 2
+                    while rr < R and re.match(r"^[BR]\d{2}$", str(cell(rr, 0))):
+                        k = _fa_key(cell(rr, 3))
+                        if k and k not in rec:
+                            rec[k] = _fa_num(cell(rr, c))
+                        rr += 1
+                    recs.append(rec)
+    for r in range(R):                                   # transposed block
+        if str(cell(r, 0)).strip() == "#" and str(cell(r, 1)).strip() == "Variable":
+            fyc = [c for c in range(3, C) if _fy_end(cell(r, c))]
+            text = " ".join(str(x) for rr in range(r, min(R, r + 90)) for x in grid[rr] if isinstance(x, str))
+            name = "UCO Bank" if "UCO" in text.upper() else "Bank (transposed block)"
+            block = {c: {"Bank": name, "FY": _fy_end(cell(r, c))} for c in fyc}
+            rr = r + 1
+            while rr < R and (cell(rr, 1) is not None or cell(rr + 1, 1) is not None):
+                k = _fa_key(cell(rr, 1))
+                if k and str(cell(rr, 0) or "").strip():
+                    for c in fyc:
+                        block[c].setdefault(k, _fa_num(cell(rr, c)))
+                rr += 1
+            recs += list(block.values())
+    df = pd.DataFrame(recs).rename(columns=FA_KEYS).drop_duplicates(["Bank", "FY"])
+    for col in FA_KEYS.values():
+        if col not in df:
+            df[col] = np.nan
+    return df[["Bank", "FY"] + list(FA_KEYS.values())].sort_values(["Bank", "FY"]).reset_index(drop=True)
+
+
+def fa_data():
+    """Uploaded file > FA template next to the app > built-in copy of the project data."""
+    if ss.get("fa_upload") is not None:
+        try:
+            return parse_fa_workbook(ss.fa_upload), "uploaded file"
+        except Exception as e:
+            st.warning(f"Could not read the uploaded file ({e}). Using the built-in copy.")
+    for p in sorted(Path.cwd().glob("*FA*template*.xlsx")):
+        try:
+            return parse_fa_workbook(p), p.name
+        except Exception:
+            pass
+    return pd.read_csv(StringIO(FA_EMBEDDED)), "built-in copy of FA_project_template.xlsx"
+
+
+def fa_features(df):
+    d = df.sort_values(["Bank", "FY"]).copy()
+    g = d.groupby("Bank")
+    d["Asset growth (%)"] = g["Total Assets (₹ Cr)"].pct_change() * 100
+    d["Advances growth (%)"] = g["Gross Advances (₹ Cr)"].pct_change() * 100
+    d["Deposit growth (%)"] = g["Total Deposits (₹ Cr)"].pct_change() * 100
+    d["Fiscal Year"] = d.FY.map(lambda y: f"FY{int(y)-1}-{str(int(y))[2:]}")
+    return d
+
+
+# ------------------------------ ML on market data ------------------------------
+def tech_features(df):
+    c, v = df.Close, df.Volume.replace(0, np.nan)
+    f = pd.DataFrame(index=df.index)
+    for n in (1, 5, 10, 20):
+        f[f"Return {n}d"] = c.pct_change(n)
+    for n in (10, 20, 50):
+        f[f"Price vs SMA{n}"] = c / sma(c, n) - 1
+    for n in (12, 26, 50):
+        f[f"Price vs EMA{n}"] = c / ema(c, n) - 1
+    f["EMA12 vs EMA26"] = ema(c, 12) / ema(c, 26) - 1
+    f["RSI 14"] = rsi(c)
+    macd = ema(c, 12) - ema(c, 26)
+    f["MACD hist"] = (macd - ema(macd, 9)) / c
+    f["Volatility 20d"] = c.pct_change().rolling(20).std()
+    mid, sd = sma(c, 20), c.rolling(20).std()
+    f["Bollinger %B"] = (c - (mid - 2 * sd)) / (4 * sd)
+    f["Volume z-score"] = (v - v.rolling(20).mean()) / v.rolling(20).std()
+    return f
+
+
+def make_models():
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.impute import SimpleImputer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.tree import DecisionTreeClassifier
+    return {
+        "Logistic Regression": make_pipeline(SimpleImputer(strategy="median"), StandardScaler(),
+                                              LogisticRegression(max_iter=2000)),
+        "Decision Tree": make_pipeline(SimpleImputer(strategy="median"),
+                                       DecisionTreeClassifier(max_depth=4, min_samples_leaf=20, random_state=0)),
+        "Random Forest": make_pipeline(SimpleImputer(strategy="median"),
+                                       RandomForestClassifier(n_estimators=200, max_depth=6, min_samples_leaf=20,
+                                                              random_state=0, n_jobs=-1)),
+    }
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def run_ml(sym, years, horizon, test_frac):
+    """Train LR / DT / RF to predict if the price is higher `horizon` days later. Chronological split."""
+    from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score, roc_auc_score, roc_curve
+    from sklearn.tree import export_text
+    df = history(sym, f"{years}y", "1d")
+    if df.empty or len(df) < 250:
+        return None
+    X = tech_features(df)
+    fwd = df.Close.shift(-horizon) / df.Close - 1
+    data = X.assign(_y=(fwd > 0).astype(int), _fwd=fwd, _r1=df.Close.pct_change().shift(-1)).iloc[50:-horizon].dropna(subset=["_fwd"])
+    n_test = int(len(data) * test_frac)
+    train, test = data.iloc[:-(n_test + horizon)], data.iloc[-n_test:]       # gap = horizon, avoids leakage
+    feats = list(X.columns)
+    out = {"n_train": len(train), "n_test": len(test), "start_test": str(test.index[0].date()),
+           "up_share": float(test._y.mean()), "metrics": [], "detail": {}}
+    base = max(test._y.mean(), 1 - test._y.mean())
+    bh = float((1 + test._r1.fillna(0)).prod() - 1)
+    for name, m in make_models().items():
+        m.fit(train[feats], train._y)
+        p = m.predict_proba(test[feats])[:, 1]
+        pred = (p > 0.5).astype(int)
+        strat = float((1 + (pred * test._r1.fillna(0))).prod() - 1)
+        fpr, tpr, _ = roc_curve(test._y, p) if test._y.nunique() > 1 else ([0, 1], [0, 1], None)
+        est = m[-1]
+        if hasattr(est, "feature_importances_"):
+            imp = dict(zip(feats, est.feature_importances_))
+        else:
+            imp = dict(zip(feats, est.coef_[0]))
+        out["metrics"].append(dict(Company=sym, Model=name, Accuracy=accuracy_score(test._y, pred), Baseline=base,
+                                   Precision=precision_score(test._y, pred, zero_division=0),
+                                   Recall=recall_score(test._y, pred, zero_division=0),
+                                   F1=f1_score(test._y, pred, zero_division=0),
+                                   AUC=roc_auc_score(test._y, p) if test._y.nunique() > 1 else np.nan,
+                                   **{"Strategy return %": strat * 100, "Buy & hold %": bh * 100}))
+        out["detail"][name] = dict(cm=confusion_matrix(test._y, pred, labels=[0, 1]).tolist(),
+                                   fpr=list(map(float, fpr)), tpr=list(map(float, tpr)), imp=imp,
+                                   equity=((1 + pred * test._r1.fillna(0)).cumprod()).tolist(),
+                                   tree=export_text(est, feature_names=feats, max_depth=3) if name == "Decision Tree" else "")
+    out["bh_equity"] = (1 + test._r1.fillna(0)).cumprod().tolist()
+    out["dates"] = [str(d.date()) for d in test.index]
+    return out
+
+
+def ml_market_lab():
+    st.markdown("Predict whether a stock's price will be **higher after N days** using technical features "
+                "(returns, SMA/EMA gaps, RSI, MACD, Bollinger %B, volatility, volume). Training uses older data; "
+                "testing uses the most recent period only, so the test is honest.")
+    c = st.columns(4)
+    uni = c[0].radio("Companies", ["4 project banks", "Nifty 50 (all 50)", "Custom symbols"])
+    years = c[1].slider("Years of history", 3, 10, 5, key="ml_years")
+    horizon = c[2].selectbox("Predict N days ahead", [1, 5, 20], index=1)
+    test_frac = c[3].slider("Test share", 0.15, 0.4, 0.25, 0.05)
+    if uni == "4 project banks":
+        syms = list(PROJECT_BANKS.values())
+    elif uni.startswith("Nifty"):
+        syms = list(NIFTY50)
+    else:
+        syms = [s.strip().upper() for s in st.text_input("Yahoo symbols, comma-separated", "BANKBARODA.NS, SBIN.NS, TCS.NS").split(",") if s.strip()]
+    if st.button("▶ Run the 3 models", key="ml_run") or ss.get("ml_key") == (tuple(syms), years, horizon, test_frac):
+        ss.ml_key = (tuple(syms), years, horizon, test_frac)
+        res, bar = {}, st.progress(0.0, "Training models...")
+        for i, s in enumerate(syms):
+            r = run_ml(s, years, horizon, test_frac)
+            if r:
+                res[s] = r
+            bar.progress((i + 1) / len(syms), f"Trained {i+1}/{len(syms)}: {s}")
+        bar.empty()
+        if not res:
+            st.error("No usable price data from Yahoo for these symbols.")
+            return
+        M = pd.DataFrame([m for r in res.values() for m in r["metrics"]])
+        M["Edge vs baseline"] = M.Accuracy - M.Baseline
+        st.subheader("Results")
+        summ = M.groupby("Model")[["Accuracy", "Baseline", "Edge vs baseline", "Precision", "Recall", "F1", "AUC",
+                                   "Strategy return %", "Buy & hold %"]].mean()
+        summ["Beats baseline (companies)"] = M.assign(b=M["Edge vs baseline"] > 0).groupby("Model").b.sum().astype(int).astype(str) + f" / {len(res)}"
+        st.dataframe(summ.round(3), width="stretch")
+        f = px.bar(M, x="Company", y="Accuracy", color="Model", barmode="group", color_discrete_sequence=[ROYAL, SKY, NAVY],
+                   title="Test accuracy by company (dashed line = average baseline)")
+        f.add_hline(y=M.Baseline.mean(), line_dash="dash", line_color=NEG)
+        show(f, 380)
+        best = summ["AUC"].idxmax()
+        auc, edge = summ.loc[best, "AUC"], summ.loc[best, "Edge vs baseline"]
+        rf_imp = pd.DataFrame([r["detail"]["Random Forest"]["imp"] for r in res.values()]).mean().sort_values(ascending=False)
+        verdict = ("close to random guessing - typical for short-term price direction, because markets price in "
+                   "public information quickly" if auc < 0.55 else "a modest but real signal" if auc < 0.6
+                   else "a strong signal - check it holds on other periods before trusting it")
+        card(f"<b>Analysis</b><br>"
+             f"• Best model by AUC: <b>{best}</b> (AUC {auc:.2f}, accuracy edge {edge*100:+.1f} pts vs always guessing the most common outcome). "
+             f"This is {verdict}.<br>"
+             f"• Logistic regression is the simplest and easiest to explain; the decision tree shows clear rules but "
+             f"can overfit; the random forest averages many trees and is usually the most stable.<br>"
+             f"• Most useful features (random forest): {', '.join(rf_imp.index[:4])}.<br>"
+             f"• Strategy return = buy only when the model predicts 'up'. Compare with buy & hold over the same test period. "
+             f"Costs are not included here - see Algo Trading for a costed backtest.")
+        st.dataframe(M.round(3), hide_index=True, width="stretch")
+        st.subheader("Detail for one company")
+        pick = st.selectbox("Company", list(res), key="ml_pick")
+        r = res[pick]
+        st.caption(f"Train rows {r['n_train']}, test rows {r['n_test']} (from {r['start_test']}). "
+                   f"Share of 'up' outcomes in test: {r['up_share']*100:.0f}%.")
+        cols = st.columns(3)
+        for col, (name, d) in zip(cols, r["detail"].items()):
+            cm = np.array(d["cm"])
+            fz = go.Figure(go.Heatmap(z=cm, x=["Pred down", "Pred up"], y=["Actual down", "Actual up"],
+                                      colorscale="Blues", texttemplate="%{z}", showscale=False))
+            fz.update_layout(title=name)
+            with col:
+                show(fz, 260)
+        c1, c2 = st.columns(2)
+        with c1:
+            fr = go.Figure([go.Scatter(x=d["fpr"], y=d["tpr"], name=n) for n, d in r["detail"].items()])
+            fr.add_scatter(x=[0, 1], y=[0, 1], line=dict(dash="dash", color="#999"), name="Random")
+            fr.update_layout(title="ROC curves", xaxis_title="False positive rate", yaxis_title="True positive rate")
+            show(fr, 360)
+        with c2:
+            fe = go.Figure([go.Scatter(x=r["dates"], y=d["equity"], name=n) for n, d in r["detail"].items()])
+            fe.add_scatter(x=r["dates"], y=r["bh_equity"], name="Buy & hold", line=dict(color="#000", dash="dash"))
+            fe.update_layout(title="₹1 in the test period: model signal vs buy & hold")
+            show(fe, 360)
+        c1, c2 = st.columns(2)
+        with c1:
+            imp = pd.Series(r["detail"]["Random Forest"]["imp"]).sort_values()
+            show(go.Figure(go.Bar(x=imp.values, y=imp.index, orientation="h", marker_color=ROYAL)).update_layout(
+                title="Random forest: feature importance"), 420)
+        with c2:
+            co = pd.Series(r["detail"]["Logistic Regression"]["imp"]).sort_values()
+            show(go.Figure(go.Bar(x=co.values, y=co.index, orientation="h",
+                                  marker_color=[NEG if v < 0 else ROYAL for v in co.values])).update_layout(
+                title="Logistic regression: coefficients (scaled features)"), 420)
+        with st.expander("Decision tree rules (first 3 levels)"):
+            st.code(r["detail"]["Decision Tree"]["tree"])
+
+
+# ------------------------------ ML on fundamentals ------------------------------
+FA_FEATURES = ["ROA (%)", "ROE (%)", "NIM (%)", "Cost-to-Income (%)", "GNPA (%)", "NNPA (%)", "CRAR (%)",
+               "Loan-to-Deposit (%)", "P/B (x)", "Asset growth (%)", "Advances growth (%)"]
+
+
+def ml_fundamentals_lab(d):
+    from sklearn.metrics import accuracy_score, f1_score
+    from sklearn.tree import export_text
+    st.markdown("Can this year's **bank fundamentals** predict **next year**? Data: the 4 project banks "
+                "(about 40 bank-years).")
+    target = st.radio("Target", ["Next year's stock return is positive", "Next year's ROA improves"], horizontal=True)
+    feats = st.multiselect("Features", FA_FEATURES, default=FA_FEATURES)
+    if len(feats) < 2:
+        st.warning("Pick at least 2 features.")
+        return
+    d = d.sort_values(["Bank", "FY"]).copy()
+    if target.startswith("Next year's stock"):
+        d["y"] = (d.groupby("Bank")["Annual Stock Return (%)"].shift(-1) > 0).astype(float)
+        nxt = d.groupby("Bank")["Annual Stock Return (%)"].shift(-1)
+    else:
+        nxt = d.groupby("Bank")["ROA (%)"].shift(-1)
+        d["y"] = (nxt > d["ROA (%)"]).astype(float)
+    d.loc[nxt.isna(), "y"] = np.nan
+    train = d.dropna(subset=["y"])
+    latest = d[d.y.isna()].groupby("Bank").tail(1)
+    if train.y.nunique() < 2:
+        st.error("Target has only one class - cannot train.")
+        return
+    st.caption(f"{len(train)} training rows · 'Yes' share {train.y.mean()*100:.0f}% · validation: leave-one-bank-out "
+               f"(train on 3 banks, test on the 4th) and time split (train up to FY2021-22, test after).")
+    rows, fitted = [], {}
+    for name, m in make_models().items():
+        m.set_params(**{k: v for k, v in {"decisiontreeclassifier__min_samples_leaf": 3,
+                                            "randomforestclassifier__min_samples_leaf": 3}.items()
+                        if k in m.get_params()})
+        preds = pd.Series(index=train.index, dtype=float)
+        for b in train.Bank.unique():               # leave-one-bank-out
+            tr, te = train[train.Bank != b], train[train.Bank == b]
+            if tr.y.nunique() < 2:
+                continue
+            m.fit(tr[feats], tr.y)
+            preds[te.index] = m.predict(te[feats])
+        ok = preds.notna()
+        tr2, te2 = train[train.FY <= 2022], train[train.FY > 2022]
+        acc_t = np.nan
+        if tr2.y.nunique() > 1 and len(te2):
+            m.fit(tr2[feats], tr2.y)
+            acc_t = accuracy_score(te2.y, m.predict(te2[feats]))
+        m.fit(train[feats], train.y)
+        fitted[name] = m
+        base = max(train.y.mean(), 1 - train.y.mean())
+        rows.append({"Model": name, "Accuracy (leave-one-bank-out)": accuracy_score(train.y[ok], preds[ok]),
+                     "F1 (leave-one-bank-out)": f1_score(train.y[ok], preds[ok], zero_division=0),
+                     "Accuracy (time split)": acc_t, "Baseline accuracy": base})
+    R = pd.DataFrame(rows).set_index("Model").round(3)
+    st.dataframe(R, width="stretch")
+    best = R["Accuracy (leave-one-bank-out)"].idxmax()
+    c1, c2 = st.columns(2)
+    with c1:
+        imp = pd.Series(fitted["Random Forest"][-1].feature_importances_, index=feats).sort_values()
+        show(go.Figure(go.Bar(x=imp.values, y=imp.index, orientation="h", marker_color=ROYAL)).update_layout(
+            title="Random forest: what matters most"), 380)
+    with c2:
+        co = pd.Series(fitted["Logistic Regression"][-1].coef_[0], index=feats).sort_values()
+        show(go.Figure(go.Bar(x=co.values, y=co.index, orientation="h",
+                              marker_color=[NEG if v < 0 else ROYAL for v in co.values])).update_layout(
+            title="Logistic regression: direction of effect"), 380)
+    with st.expander("Decision tree rules"):
+        st.code(export_text(fitted["Decision Tree"][-1], feature_names=feats, max_depth=3))
+    if len(latest):
+        P = pd.DataFrame({n: m.predict_proba(latest[feats])[:, 1] for n, m in fitted.items()}, index=latest.Bank)
+        st.markdown("**Model view for the next fiscal year** - probability of 'yes', from each bank's latest year:")
+        st.dataframe((P * 100).round(0).astype(int).astype(str) + "%", width="stretch")
+    top = imp.index[::-1][:3]
+    card(f"<b>Analysis</b><br>• Best model on unseen banks: <b>{best}</b> "
+         f"({R.loc[best,'Accuracy (leave-one-bank-out)']*100:.0f}% vs baseline {R.loc[best,'Baseline accuracy']*100:.0f}%).<br>"
+         f"• Strongest drivers in the random forest: {', '.join(top)}.<br>"
+         f"• Logistic-regression signs show direction: positive bars raise the chance of 'yes', negative bars lower it.<br>"
+         f"• With only ~40 bank-years, results are fragile - treat them as exploratory, not as a trading rule.")
+
+
+# ------------------------------ ARDL ------------------------------
+ARDL_REGRESSORS = {"Nifty Bank": "^NSEBANK", "Nifty 50": "^NSEI", "USD/INR": "INR=X", "Brent crude": "BZ=F",
+                   "India VIX": "^INDIAVIX", "US 10Y yield": "^TNX", "Gold": "GC=F"}
+
+
+def ardl_market(sym, regs, years, freq, maxlag):
+    import warnings
+    from statsmodels.stats.stattools import durbin_watson, jarque_bera
+    from statsmodels.tsa.ardl import UECM, ardl_select_order
+    from statsmodels.tsa.stattools import adfuller
+    warnings.filterwarnings("ignore")
+    tick = {"Stock": sym, **{r: ARDL_REGRESSORS[r] for r in regs}}
+    c = closes(tuple(tick.values()), f"{years}y")
+    if c.empty or any(t not in c for t in tick.values()):
+        st.error("Could not load all series from Yahoo.")
+        return
+    c = c.rename(columns={v: k for k, v in tick.items()})
+    c = c.resample("W-FRI" if freq == "Weekly" else "ME").last().dropna()
+    lv = np.log(c.where(c > 0))
+    if "US 10Y yield" in lv:
+        lv["US 10Y yield"] = c["US 10Y yield"]
+    lv = lv.dropna()
+    if len(lv) < 30:
+        st.warning(f"Only {len(lv)} observations. Use weekly data or more years (need 30+).")
+        return
+    st.markdown(f"**Data:** {len(lv)} {freq.lower()} observations, log levels (US 10Y yield in % points).")
+    adf = []
+    for col in lv:
+        p0, p1 = adfuller(lv[col], autolag="AIC")[1], adfuller(lv[col].diff().dropna(), autolag="AIC")[1]
+        adf.append({"Series": col, "ADF p-value (level)": round(p0, 3), "ADF p-value (1st difference)": round(p1, 3),
+                    "Order": "I(0)" if p0 < 0.05 else "I(1)" if p1 < 0.05 else "I(2)? - not allowed"})
+    st.markdown("**Step 1 - Stationarity (ADF test).** ARDL works when series are I(0) or I(1), never I(2).")
+    st.dataframe(pd.DataFrame(adf), hide_index=True, width="stretch")
+    y, X = lv["Stock"], lv.drop(columns="Stock")
+    sel = ardl_select_order(y, maxlag, X, maxlag, trend="c", ic="aic")
+    res = sel.model.fit()
+    order = sel.model.ardl_order
+    st.markdown(f"**Step 2 - Model chosen by AIC:** ARDL{tuple(order)} (lags of stock, then each regressor)")
+    m = st.columns(4)
+    m[0].metric("R²", f"{res.rsquared:.3f}" if hasattr(res, "rsquared") else "—")
+    m[1].metric("AIC", f"{res.aic:.1f}")
+    m[2].metric("Durbin-Watson", f"{durbin_watson(res.resid):.2f}", help="Near 2 = no autocorrelation in errors")
+    m[3].metric("Jarque-Bera p", f"{jarque_bera(res.resid)[1]:.3f}", help="Above 0.05 = errors look normal")
+    tab = pd.DataFrame({"Coefficient": res.params, "Std error": res.bse, "p-value": res.pvalues}).round(4)
+    st.dataframe(tab, width="stretch")
+    lags = max(1, order[0])
+    xo = {k: max(1, v) for k, v in zip(X.columns, order[1:])}
+    try:
+        u = UECM(y, lags, X, xo, trend="c").fit()
+        b = u.bounds_test(case=3)
+        pv = np.atleast_1d(np.asarray(b.pvalue, dtype=float))
+        p_low, p_up = (pv[0], pv[-1]) if len(pv) > 1 else (pv[0], pv[0])
+        concl = ("Cointegration: a stable long-run relationship exists." if p_up < 0.05 else
+                 "No long-run relationship." if p_low > 0.05 else "Inconclusive (between the bounds).")
+        st.markdown("**Step 3 - Bounds test for a long-run relationship (Pesaran et al., case 3).**")
+        m = st.columns(3)
+        m[0].metric("F-statistic", f"{float(b.statistic):.2f}")
+        m[1].metric("p-value (I(0) / I(1) bound)", f"{p_low:.3f} / {p_up:.3f}")
+        m[2].metric("Speed of adjustment", f"{u.params.get('Stock.L1', np.nan):.3f}",
+                    help="Negative = gaps from the long-run level close over time")
+        st.info(concl)
+        lr = (-u.ci_params.drop(["Stock", "const"], errors="ignore")).rename("Long-run elasticity")
+        st.markdown("**Long-run effects** (a 1% rise in the regressor → % change in the stock, in the long run):")
+        st.dataframe(lr.round(3).to_frame(), width="stretch")
+        top = lr.abs().idxmax()
+        card(f"<b>Analysis</b><br>• In the long run, the stock moves most with <b>{top}</b> "
+             f"(elasticity {lr[top]:+.2f}).<br>• Speed of adjustment {u.params.get('Stock.L1', np.nan):.3f}: "
+             f"about {abs(u.params.get('Stock.L1', 0))*100:.0f}% of any gap from the long-run level closes each "
+             f"{'week' if freq=='Weekly' else 'month'}.<br>• {concl}")
+    except Exception as e:
+        st.warning(f"Bounds test could not run for this specification ({e}).")
+    fit = res.fittedvalues
+    f = go.Figure([go.Scatter(x=y.index, y=y, name="Actual (log price)", line=dict(color=NAVY)),
+                   go.Scatter(x=fit.index, y=fit, name="ARDL fitted", line=dict(color=SKY, dash="dot"))])
+    f.update_layout(title="Actual vs fitted")
+    show(f, 360)
+
+
+def ardl_panel(d, yv, xs):
+    import statsmodels.api as sm
+    d = d.sort_values(["Bank", "FY"]).copy()
+    g = d.groupby("Bank")
+    cols = {f"{yv} (t-1)": g[yv].shift(1)}
+    for x in xs:
+        cols[f"{x} (t)"] = d[x]
+        cols[f"{x} (t-1)"] = g[x].shift(1)
+    Xd = pd.DataFrame(cols)
+    Xd = pd.concat([Xd, pd.get_dummies(d.Bank, prefix="Bank", drop_first=True, dtype=float)], axis=1)
+    data = pd.concat([d[yv].rename("Y"), Xd], axis=1).dropna()
+    if len(data) < len(Xd.columns) + 5:
+        st.warning(f"Only {len(data)} complete rows - choose fewer or fuller variables.")
+        return
+    res = sm.OLS(data.Y, sm.add_constant(data.drop(columns="Y"))).fit(cov_type="HC1")
+    st.markdown(f"**Panel ARDL(1,1)** with bank fixed effects · {len(data)} bank-years · R² {res.rsquared:.2f} · "
+                f"robust standard errors")
+    tab = pd.DataFrame({"Coefficient": res.params, "Std error": res.bse, "p-value": res.pvalues}).round(4)
+    st.dataframe(tab, width="stretch")
+    phi = res.params[f"{yv} (t-1)"]
+    lr = {x: (res.params[f"{x} (t)"] + res.params[f"{x} (t-1)"]) / (1 - phi) for x in xs}
+    st.dataframe(pd.Series(lr, name="Long-run effect").round(3).to_frame(), width="stretch")
+    sig = [x for x in xs if min(res.pvalues[f"{x} (t)"], res.pvalues[f"{x} (t-1)"]) < 0.1]
+    card(f"<b>Analysis</b><br>• Persistence of {yv}: {phi:.2f} (share of last year's value that carries into this year).<br>"
+         f"• Long-run effect = (this-year + last-year coefficient) ÷ (1 − persistence).<br>"
+         f"• Significant at 10%: {', '.join(sig) if sig else 'none'}.<br>"
+         f"• Small sample (4 banks × ~10 years): read as evidence of direction, not precise sizes.")
+
+
+# ------------------------------ Portfolio optimisation ------------------------------
+def optimise(mu, cov, objective, maxw, rf, target=None, vol_cap=None):
+    from scipy.optimize import minimize
+    n = len(mu)
+    vol = lambda w: float(np.sqrt(w @ cov @ w))
+    cons = [{"type": "eq", "fun": lambda w: w.sum() - 1}]
+    if objective == "Target return":
+        cons.append({"type": "eq", "fun": lambda w: w @ mu - target})
+        fun = vol
+    elif objective == "Min volatility":
+        fun = vol
+    elif objective == "Max return within my risk":
+        cons.append({"type": "ineq", "fun": lambda w: vol_cap - vol(w)})
+        fun = lambda w: -(w @ mu)
+    else:
+        fun = lambda w: -((w @ mu - rf) / vol(w))
+    r = minimize(fun, np.full(n, 1 / n), method="SLSQP", bounds=[(0, maxw)] * n, constraints=cons,
+                 options={"maxiter": 500})
+    return r.x if r.success else None
+
+
+VOL_CAP = {"Very conservative": 0.10, "Conservative": 0.14, "Moderate": 0.18, "Growth": 0.24, "Aggressive": 0.35}
+
+
+def optimiser_lab():
+    st.markdown("Find the best mix of assets using **mean-variance optimisation** (Markowitz) on live Yahoo prices.")
+    opts = list(PROJECT_BANKS.values()) + [s for s in NIFTY50 if s not in PROJECT_BANKS.values()] + \
+        ["NIFTYBEES.NS", "GOLDBEES.NS", "GILT5YBEES.NS", "LIQUIDBEES.NS", "MON100.NS", "EMBASSY.NS"]
+    c1, c2 = st.columns([3, 1])
+    assets = c1.multiselect("Assets", opts, default=list(PROJECT_BANKS.values()))
+    extra = c2.text_input("Add any Yahoo symbol", placeholder="e.g. AAPL")
+    if extra.strip():
+        assets = assets + [extra.strip().upper()]
+    c = st.columns(4)
+    years = c[0].slider("Years of data / horizon", 1, 5, 3, key="opt_years")
+    objective = c[1].selectbox("Objective", ["Max Sharpe ratio", "Min volatility", "Max return within my risk", "Target return"])
+    rf = c[2].number_input("Risk-free rate %", 0.0, 15.0, RF_RATE, 0.25) / 100
+    n = max(len(assets), 1)
+    maxw = c[3].slider("Max weight per asset %", int(np.ceil(100 / n)), 100, max(int(np.ceil(100 / n)), 40)) / 100
+    if len(assets) < 2:
+        st.info("Choose at least 2 assets.")
+        return
+    px_ = closes(tuple(assets), f"{years}y").dropna(axis=1, thresh=50).dropna()
+    if px_.shape[1] < 2 or len(px_) < 60:
+        st.error("Not enough overlapping price history from Yahoo.")
+        return
+    rets = px_.pct_change().dropna()
+    mu, cov = rets.mean().values * 252, rets.cov().values * 252
+    names = list(px_.columns)
+    target = None
+    if objective == "Target return":
+        target = st.slider("Target return % a year", float(mu.min() * 100), float(mu.max() * 100),
+                           float(np.median(mu) * 100)) / 100
+    w = optimise(mu, cov, objective, maxw, rf, target, VOL_CAP[profile()])
+    if w is None:
+        st.error("No portfolio meets these limits. Loosen the max weight or the target.")
+        return
+    stat = lambda w_: (w_ @ mu, np.sqrt(w_ @ cov @ w_), (w_ @ mu - rf) / np.sqrt(w_ @ cov @ w_))
+    eq = np.full(len(mu), 1 / len(mu))
+    (r_o, v_o, s_o), (r_e, v_e, s_e) = stat(w), stat(eq)
+    m = st.columns(4)
+    m[0].metric("Expected return / yr", f"{r_o*100:.1f}%", f"equal-weight {r_e*100:.1f}%", delta_color="off")
+    m[1].metric("Volatility / yr", f"{v_o*100:.1f}%", f"equal-weight {v_e*100:.1f}%", delta_color="off")
+    m[2].metric("Sharpe ratio", f"{s_o:.2f}", f"equal-weight {s_e:.2f}", delta_color="off")
+    m[3].metric("Data used", f"{len(rets)} days")
+    rng = np.random.default_rng(0)
+    R = rng.dirichlet(np.ones(len(mu)), 3000)
+    R = R[(R <= maxw + 1e-9).all(axis=1)]
+    rr, vv = R @ mu, np.sqrt(np.einsum("ij,jk,ik->i", R, cov, R))
+    fr = []
+    wmin = optimise(mu, cov, "Min volatility", maxw, rf)
+    lo = wmin @ mu if wmin is not None else mu.min()
+    for t in np.linspace(lo, mu.max() * 0.999, 25):
+        wt = optimise(mu, cov, "Target return", maxw, rf, t)
+        if wt is not None:
+            fr.append((np.sqrt(wt @ cov @ wt), t))
+    f = go.Figure()
+    f.add_scatter(x=vv * 100, y=rr * 100, mode="markers", name="Random portfolios",
+                  marker=dict(size=4, color=(rr - rf) / vv, colorscale="Blues", showscale=True, colorbar=dict(title="Sharpe")))
+    if fr:
+        f.add_scatter(x=[a * 100 for a, _ in fr], y=[b * 100 for _, b in fr], mode="lines", name="Efficient frontier",
+                      line=dict(color=NAVY, width=3))
+    f.add_scatter(x=np.sqrt(np.diag(cov)) * 100, y=mu * 100, mode="markers+text", text=names, textposition="top center",
+                  name="Single assets", marker=dict(size=10, color=NEG))
+    f.add_scatter(x=[v_o * 100], y=[r_o * 100], mode="markers", name="Optimal", marker=dict(size=18, symbol="star", color="#C9A227"))
+    f.add_scatter(x=[v_e * 100], y=[r_e * 100], mode="markers", name="Equal weight", marker=dict(size=12, symbol="diamond", color=DEEP))
+    f.update_layout(title=f"Efficient frontier ({years}-year data)", xaxis_title="Volatility % / yr", yaxis_title="Return % / yr")
+    show(f, 480)
+    W = pd.DataFrame({"Asset": names, "Weight %": (w * 100).round(1), "Exp. return %": (mu * 100).round(1),
+                      "Volatility %": (np.sqrt(np.diag(cov)) * 100).round(1)}).sort_values("Weight %", ascending=False)
+    c1, c2 = st.columns(2)
+    with c1:
+        st.dataframe(W, hide_index=True, width="stretch")
+    with c2:
+        cm = rets.corr().round(2)
+        show(go.Figure(go.Heatmap(z=cm.values, x=cm.columns, y=cm.index, colorscale="Blues", texttemplate="%{z:.2f}")).update_layout(
+            title="Correlation (low = better diversification)"), 340)
+    yrs = np.arange(0, years + 1)
+    drift = r_o - 0.5 * v_o ** 2
+    med = np.exp(drift * yrs)
+    lo_b, hi_b = np.exp(drift * yrs - 1.28 * v_o * np.sqrt(yrs)), np.exp(drift * yrs + 1.28 * v_o * np.sqrt(yrs))
+    amt = st.number_input("Amount (₹)", 10_000.0, 10_00_00_000.0, 1_00_000.0, step=10_000.0, key="opt_amt")
+    f = go.Figure([go.Scatter(x=yrs, y=hi_b * amt, line=dict(color=ICE), name="Good case (90th)"),
+                   go.Scatter(x=yrs, y=lo_b * amt, line=dict(color=ICE), fill="tonexty", name="Poor case (10th)"),
+                   go.Scatter(x=yrs, y=med * amt, line=dict(color=ROYAL, width=3), name="Median")])
+    f.update_layout(title=f"What {short_inr(amt)} could become over {years} year(s) (if past risk/return repeat)", xaxis_title="Years")
+    show(f, 340)
+    top = W.iloc[0]
+    card(f"<b>Analysis</b><br>• The optimiser puts most weight in <b>{top.Asset}</b> ({top['Weight %']}%).<br>"
+         f"• Versus equal weights: Sharpe {s_o:.2f} vs {s_e:.2f}, volatility {v_o*100:.1f}% vs {v_e*100:.1f}%.<br>"
+         f"• Optimisation trusts past returns, which change. Re-run yearly and keep a max-weight limit to avoid "
+         f"betting everything on last period's winner.")
+    if st.button(f"💹 Invest {short_inr(amt)} in these weights (virtual money)", key="opt_buy"):
+        buys = []
+        for s_, w_ in zip(names, w):
+            q = quote(s_)
+            if q and w_ > 0.001:
+                buys.append((s_, int(amt * w_ // (q["last"] * fx_inr(q["currency"])))))
+        done, fails = buy_basket(buys, profile(), note="Optimised portfolio")
+        st.success(f"Bought {done} assets.") if done else st.warning("Amount too small for whole shares.")
+        for m_ in fails:
+            st.error(m_)
+
+
+# ------------------------------ Algorithmic trading ------------------------------
+STRATS = ["SMA crossover", "EMA crossover", "RSI reversal", "MACD crossover", "Bollinger reversal", "ML (Random Forest)"]
+
+
+def signals(df, strat, p, start):
+    c = df.Close
+    if strat in ("SMA crossover", "EMA crossover"):
+        f_ = sma if strat.startswith("SMA") else ema
+        fast, slow = f_(c, p["fast"]), f_(c, p["slow"])
+        return (fast > slow).astype(int), {f"{strat[:3]} {p['fast']}": fast, f"{strat[:3]} {p['slow']}": slow}
+    if strat == "MACD crossover":
+        mac = ema(c, 12) - ema(c, 26)
+        return (mac > ema(mac, 9)).astype(int), {"EMA 12": ema(c, 12), "EMA 26": ema(c, 26)}
+    if strat in ("RSI reversal", "Bollinger reversal"):
+        r_ = rsi(c)
+        mid, sd = sma(c, 20), c.rolling(20).std()
+        pos, cur = [], 0
+        for i in range(len(c)):
+            if strat == "RSI reversal":
+                if cur == 0 and r_.iloc[i] < p["low"]:
+                    cur = 1
+                elif cur == 1 and r_.iloc[i] > p["high"]:
+                    cur = 0
+            else:
+                if cur == 0 and c.iloc[i] < mid.iloc[i] - 2 * sd.iloc[i]:
+                    cur = 1
+                elif cur == 1 and c.iloc[i] > mid.iloc[i]:
+                    cur = 0
+            pos.append(cur)
+        lines = {"SMA 20": mid} if strat == "Bollinger reversal" else {}
+        if strat == "Bollinger reversal":
+            lines.update({"Upper band": mid + 2 * sd, "Lower band": mid - 2 * sd})
+        return pd.Series(pos, index=c.index), lines
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import make_pipeline
+    X = tech_features(df)
+    y = (c.shift(-1) > c).astype(int)
+    tr = X.index < pd.Timestamp(start)
+    if tr.sum() < 250:
+        tr = np.arange(len(X)) < len(X) // 2
+    m = make_pipeline(SimpleImputer(strategy="median"),
+                      RandomForestClassifier(n_estimators=200, max_depth=6, min_samples_leaf=20, random_state=0, n_jobs=-1))
+    m.fit(X[tr].iloc[50:-1], y[tr].iloc[50:-1])
+    prob = pd.Series(m.predict_proba(X)[:, 1], index=X.index)
+    pos = (prob > p["thr"]).astype(int)
+    pos[tr] = 0
+    return pos, {"SMA 50": sma(c, 50)}
+
+
+def backtest(df, pos, start, end, capital, cost):
+    c = df.Close.loc[start:end]
+    pos = pos.loc[c.index]
+    r = c.pct_change().fillna(0)
+    held = pos.shift(1).fillna(0)                       # trade on next day's close after the signal
+    turns = held.diff().abs().fillna(held.iloc[0])
+    strat = held * r - turns * cost
+    eq, bh = capital * (1 + strat).cumprod(), capital * (1 + r).cumprod()
+    yrs = max((c.index[-1] - c.index[0]).days / 365.25, 1 / 12)
+    trades, entry = [], None
+    for d, h, px_ in zip(c.index, held, c):
+        if h == 1 and entry is None:
+            entry = (d, px_)
+        elif h == 0 and entry is not None:
+            trades.append(dict(Buy=str(entry[0].date()), **{"Buy price": round(entry[1], 2)}, Sell=str(d.date()),
+                               **{"Sell price": round(px_, 2), "Return %": round((px_ / entry[1] - 1 - 2 * cost) * 100, 2)}))
+            entry = None
+    if entry is not None:
+        trades.append(dict(Buy=str(entry[0].date()), **{"Buy price": round(entry[1], 2)}, Sell="still open",
+                           **{"Sell price": round(c.iloc[-1], 2), "Return %": round((c.iloc[-1] / entry[1] - 1 - cost) * 100, 2)}))
+    T = pd.DataFrame(trades)
+    sd = strat.std() * np.sqrt(252)
+    met = {"Total return %": (eq.iloc[-1] / capital - 1) * 100, "Buy & hold %": (bh.iloc[-1] / capital - 1) * 100,
+           "CAGR %": ((eq.iloc[-1] / capital) ** (1 / yrs) - 1) * 100,
+           "Sharpe": (strat.mean() * 252 - RF_RATE / 100) / sd if sd else np.nan,
+           "Max drawdown %": ((eq / eq.cummax()) - 1).min() * 100, "Trades": len(T),
+           "Win rate %": (T["Return %"] > 0).mean() * 100 if len(T) else np.nan,
+           "Time in market %": held.mean() * 100}
+    return eq, bh, T, met, held
+
+
+def algo_lab():
+    st.markdown("Backtest a rule-based **trading algorithm** on live Yahoo data, for 1-5 years or any dates in between. "
+                "Long-only (buy or stay in cash), trades at the next day's close, with costs.")
+    c = st.columns(3)
+    bank_opts = list(PROJECT_BANKS.values())
+    sym = c[0].selectbox("Stock", bank_opts + [s for s in NIFTY50 if s not in bank_opts], key="algo_sym")
+    other = c[0].text_input("…or any Yahoo symbol", key="algo_other")
+    sym = other.strip().upper() or sym
+    mode = c[1].radio("Period", ["Last N years", "Custom dates"], horizontal=True)
+    today = pd.Timestamp.today().normalize()
+    if mode == "Last N years":
+        n_y = c[1].slider("Years", 1, 5, 2, key="algo_years")
+        start, end = today - pd.DateOffset(years=n_y), today
+    else:
+        dr = c[1].date_input("From - to", value=((today - pd.DateOffset(years=3)).date(), today.date()),
+                             min_value=(today - pd.DateOffset(years=5)).date(), max_value=today.date())
+        start, end = (pd.Timestamp(dr[0]), pd.Timestamp(dr[1])) if isinstance(dr, (tuple, list)) and len(dr) == 2 else (today - pd.DateOffset(years=3), today)
+        if (end - start).days < 90:
+            st.warning("Choose at least 3 months.")
+            return
+    strat = c[2].selectbox("Strategy", STRATS)
+    p = {}
+    cc = st.columns(4)
+    if "crossover" in strat and not strat.startswith("MACD"):
+        p["fast"] = cc[0].number_input("Fast average (days)", 3, 100, 20 if strat.startswith("SMA") else 12)
+        p["slow"] = cc[1].number_input("Slow average (days)", 10, 250, 50 if strat.startswith("SMA") else 26)
+        if p["fast"] >= p["slow"]:
+            st.warning("Fast average must be shorter than the slow one.")
+            return
+    elif strat == "RSI reversal":
+        p["low"] = cc[0].number_input("Buy when RSI below", 10, 45, 30)
+        p["high"] = cc[1].number_input("Sell when RSI above", 55, 90, 70)
+    elif strat.startswith("ML"):
+        p["thr"] = cc[0].slider("Buy if P(up) above", 0.50, 0.70, 0.55, 0.01)
+    capital = cc[2].number_input("Capital (₹)", 10_000.0, 10_00_00_000.0, 1_00_000.0, step=10_000.0)
+    cost = cc[3].number_input("Cost per trade %", 0.0, 1.0, 0.12, 0.01) / 100
+    df = history(sym, "10y", "1d")
+    if df.empty or df.loc[start:end].shape[0] < 40:
+        st.error("Not enough Yahoo data for this symbol and period.")
+        return
+    if not need_libs() and strat.startswith("ML"):
+        return
+    pos, lines = signals(df, strat, p, start)
+    eq, bh, T, met, held = backtest(df, pos, start, end, capital, cost)
+    m = st.columns(4)
+    m[0].metric("Strategy return", f"{met['Total return %']:+.1f}%", f"buy & hold {met['Buy & hold %']:+.1f}%", delta_color="off")
+    m[1].metric("CAGR", f"{met['CAGR %']:+.1f}%")
+    m[2].metric("Sharpe", f"{met['Sharpe']:.2f}")
+    m[3].metric("Max drawdown", f"{met['Max drawdown %']:.1f}%")
+    m = st.columns(4)
+    m[0].metric("Trades", met["Trades"])
+    m[1].metric("Win rate", f"{met['Win rate %']:.0f}%" if pd.notna(met["Win rate %"]) else "—")
+    m[2].metric("Time in market", f"{met['Time in market %']:.0f}%")
+    m[3].metric("Final value", short_inr(eq.iloc[-1]))
+    d = df.loc[start:end]
+    f = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.62, 0.38], vertical_spacing=0.05)
+    f.add_scatter(x=d.index, y=d.Close, name="Price", line=dict(color=ROYAL, width=1.8), row=1, col=1)
+    for k, s_ in lines.items():
+        f.add_scatter(x=d.index, y=s_.loc[d.index], name=k, line=dict(width=1.2, dash="dot"), row=1, col=1)
+    ch = held.diff().fillna(0)
+    buys, sells = ch[ch > 0].index, ch[ch < 0].index
+    f.add_scatter(x=buys, y=d.Close.loc[buys], mode="markers", name="Buy", marker=dict(symbol="triangle-up", size=11, color=POS), row=1, col=1)
+    f.add_scatter(x=sells, y=d.Close.loc[sells], mode="markers", name="Sell", marker=dict(symbol="triangle-down", size=11, color=NEG), row=1, col=1)
+    f.add_scatter(x=eq.index, y=eq, name="Strategy ₹", line=dict(color=NAVY, width=2), row=2, col=1)
+    f.add_scatter(x=bh.index, y=bh, name="Buy & hold ₹", line=dict(color="#888", dash="dash"), row=2, col=1)
+    f.update_layout(title=f"{sym} · {strat} · {start.date()} to {end.date()}")
+    show(f, 620)
+    with st.expander(f"Trade log ({len(T)} trades)"):
+        st.dataframe(T, hide_index=True, width="stretch")
+    comp = []
+    defaults = {"SMA crossover": {"fast": 20, "slow": 50}, "EMA crossover": {"fast": 12, "slow": 26},
+                "RSI reversal": {"low": 30, "high": 70}, "MACD crossover": {}, "Bollinger reversal": {},
+                "ML (Random Forest)": {"thr": 0.55}}
+    for s_ in STRATS:
+        try:
+            ps, _ = signals(df, s_, defaults[s_] if s_ != strat else p, start)
+            comp.append({"Strategy": s_, **backtest(df, ps, start, end, capital, cost)[3]})
+        except Exception:
+            pass
+    C = pd.DataFrame(comp).set_index("Strategy").round(2)
+    st.markdown("**All strategies on the same stock and period** (default settings):")
+    st.dataframe(C, width="stretch")
+    best = C["Sharpe"].idxmax()
+    beat = int((C["Total return %"] > C["Buy & hold %"]).sum())
+    card(f"<b>Analysis</b><br>• Best risk-adjusted strategy here: <b>{best}</b> (Sharpe {C.loc[best,'Sharpe']:.2f}).<br>"
+         f"• {beat} of {len(C)} strategies beat buy & hold in this period. Trend rules (SMA/EMA/MACD) do well in "
+         f"strong trends; reversal rules (RSI/Bollinger) do well in sideways markets.<br>"
+         f"• Results depend on the period - test 1, 3 and 5 years before trusting a rule.")
+    st.markdown("**Signal today**")
+    now = int(pos.iloc[-1])
+    have = ss.acct["holdings"].get(sym, {}).get("qty", 0)
+    st.markdown(f"{strat} says: **{'BE IN THE STOCK (buy/hold)' if now else 'STAY IN CASH (sell/avoid)'}** · you hold {have} shares.")
+    qty = st.number_input("Shares to buy if signal is BUY", 1, 100000, 10, key="algo_qty")
+    if st.button("Apply today's signal to my virtual account", key="algo_apply"):
+        q = quote(sym)
+        if not q:
+            st.error("No live price.")
+        elif now and have == 0:
+            ok, msg = execute(sym, "BUY", int(qty), q["last"], q["currency"], note=f"Algo: {strat}")
+            (st.success if ok else st.error)(msg)
+        elif not now and have > 0:
+            ok, msg = execute(sym, "SELL", int(have), q["last"], q["currency"], note=f"Algo: {strat}")
+            (st.success if ok else st.error)(msg)
+        else:
+            st.info("No trade needed - your position already matches the signal.")
+
+
+# ------------------------------ Bank Research page ------------------------------
+def page_bank_research():
+    banner("Bank Research (FA project)", "Our 4 banks - Bank of Baroda, Bank of India, Punjab National Bank and "
+           "UCO Bank: project data, machine-learning models and ARDL econometrics.")
+    if not need_libs():
+        return
+    with st.expander("Data source"):
+        st.file_uploader("Upload an updated FA_project_template.xlsx (optional)", type="xlsx", key="fa_upload")
+    raw, src = fa_data()
+    d = fa_features(raw)
+    st.caption(f"Data: {src} · {d.Bank.nunique()} banks · {len(d)} bank-years · "
+               f"{d['Fiscal Year'].min()} to {d['Fiscal Year'].max()}")
+    t1, t2, t3 = st.tabs(["Project data & trends", "ML on fundamentals", "ARDL model"])
+    with t1:
+        num = [c for c in d.columns if c not in ("Bank", "FY", "Fiscal Year") and d[c].notna().sum() >= 8]
+        c1, c2 = st.columns([1, 3])
+        metric = c1.selectbox("Metric", num, index=num.index("ROA (%)") if "ROA (%)" in num else 0)
+        banks = c1.multiselect("Banks", sorted(d.Bank.unique()), default=sorted(d.Bank.unique()))
+        dd = d[d.Bank.isin(banks)]
+        with c2:
+            order = d.sort_values("FY")["Fiscal Year"].unique().tolist()
+            show(px.line(dd.sort_values("FY"), x="Fiscal Year", y=metric, color="Bank", markers=True,
+                         category_orders={"Fiscal Year": order},
+                         color_discrete_sequence=[ROYAL, NEG, NAVY, "#C9A227"], title=metric), 400)
+        last = dd.sort_values("FY").groupby("Bank").tail(1).set_index("Bank")
+        key = ["Fiscal Year", "ROA (%)", "ROE (%)", "NIM (%)", "GNPA (%)", "NNPA (%)", "CRAR (%)", "Cost-to-Income (%)", "P/B (x)"]
+        st.markdown("**Latest year snapshot**")
+        st.dataframe(last[key].round(2), width="stretch")
+        st.markdown("**Live market check (Yahoo)**")
+        cols = st.columns(4)
+        for col, (b, t) in zip(cols, PROJECT_BANKS.items()):
+            q, i = quote(t), info(t)
+            col.metric(b, f"₹{q['last']:,.2f}" if q else "—", f"{q['chg']:+.2f}%" if q else None)
+            if i.get("priceToBook"):
+                col.caption(f"Live P/B {i['priceToBook']:.2f} · P/E {i.get('trailingPE', float('nan')):.1f}")
+        cm = d[["ROA (%)", "ROE (%)", "NIM (%)", "GNPA (%)", "NNPA (%)", "CRAR (%)", "Cost-to-Income (%)",
+                "P/B (x)", "Annual Stock Return (%)"]].corr().round(2)
+        show(go.Figure(go.Heatmap(z=cm.values, x=cm.columns, y=cm.index, colorscale="RdBu", zmid=0,
+                                  texttemplate="%{z:.2f}")).update_layout(title="How the fundamentals relate (all bank-years)"), 460)
+        issues = []
+        if "Equity Beta" in d and (d["Equity Beta"].abs() > 5).any():
+            bad = d[d["Equity Beta"].abs() > 5]
+            issues.append(f"Equity Beta looks wrong for {', '.join(sorted(bad.Bank.unique()))} "
+                          f"({len(bad)} values above 5, e.g. {bad['Equity Beta'].iloc[0]}). Bank betas are usually 0.5-2.")
+        miss = d.isna().mean().sort_values(ascending=False)
+        miss = miss[(miss > 0.3) & (~miss.index.isin(["Bank", "FY"]))]
+        if len(miss):
+            issues.append("Mostly missing: " + ", ".join(f"{k} ({v*100:.0f}%)" for k, v in miss.items()))
+        if d.groupby("Bank").FY.min().nunique() > 1:
+            issues.append("Year coverage differs by bank: " + ", ".join(f"{b} {g.FY.min()-1}-{g.FY.max()}" for b, g in d.groupby("Bank")))
+        if issues:
+            card("<b>Data quality notes</b><ul>" + "".join(f"<li><small>{i}</small></li>" for i in issues) + "</ul>")
+        with st.expander("Full data table"):
+            st.dataframe(d, hide_index=True, width="stretch")
+    with t2:
+        ml_fundamentals_lab(d)
+    with t3:
+        src_ = st.radio("ARDL data", ["Market data (Yahoo, weekly/monthly)", "Project fundamentals (annual panel)"], horizontal=True)
+        if src_.startswith("Market"):
+            c = st.columns(4)
+            b = c[0].selectbox("Stock (dependent)", list(PROJECT_BANKS) + ["Other symbol"])
+            sym = c[0].text_input("Yahoo symbol", "SBIN.NS") if b == "Other symbol" else PROJECT_BANKS[b]
+            regs = c[1].multiselect("Explained by", list(ARDL_REGRESSORS), default=["Nifty Bank", "USD/INR", "Brent crude"])
+            years = c[2].slider("Years", 2, 10, 5, key="ardl_years")
+            freq = c[2].radio("Frequency", ["Weekly", "Monthly"], horizontal=True)
+            maxlag = c[3].slider("Max lags", 1, 6, 4)
+            if regs:
+                with st.spinner("Estimating ARDL..."):
+                    ardl_market(sym, regs, years, freq, maxlag)
+        else:
+            num = [c for c in FA_FEATURES + ["Annual Stock Return (%)", "Net Profit (₹ Cr)"] if c in d]
+            c1, c2 = st.columns(2)
+            yv = c1.selectbox("Dependent variable", num, index=num.index("Annual Stock Return (%)"))
+            xs = c2.multiselect("Explanatory (max 3)", [x for x in num if x != yv], default=["ROA (%)", "GNPA (%)", "CRAR (%)"],
+                                max_selections=3)
+            if xs:
+                ardl_panel(d, yv, xs)
+
+
 # ------------------------------- Other pages --------------------------------
 def page_sectors():
     banner("Sector Analysis", "Live NSE sector indices from Yahoo Finance.")
@@ -1631,7 +2608,8 @@ def page_sectors():
 
 def page_trends():
     banner("Market Trends", "Theme momentum, trend scanner and indicators - all on live data.")
-    t1, t2, t3 = st.tabs(["Theme momentum", "Trend scanner (Nifty 50)", "Indicator deep-dive"])
+    t1, t2, t3, t4, t5 = st.tabs(["Theme momentum", "Trend scanner (Nifty 50)", "Indicator deep-dive",
+                                  "🤖 ML prediction", "⚙️ Algo trading"])
     with t1:
         c = closes(tuple(SECTOR_IDX.values()), "1y").rename(columns={v: k for k, v in SECTOR_IDX.items()})
         if c.empty:
@@ -1660,6 +2638,8 @@ def page_trends():
                 r = rsi(x).iloc[-1]
                 trend = "Uptrend" if cl > d50 > d200 else "Downtrend" if cl < d50 < d200 else "Sideways"
                 rows.append(dict(Symbol=s, Name=NIFTY50[s][0], Price=round(cl, 2), Trend=trend, RSI=round(r, 1),
+                                 **{"SMA 20": round(sma(x, 20).iloc[-1], 2), "EMA 20": round(ema(x, 20).iloc[-1], 2),
+                                    "EMA 20 vs 50": "Above (bullish)" if ema(x, 20).iloc[-1] > ema(x, 50).iloc[-1] else "Below (bearish)"},
                                  **{"vs 50-DMA %": round((cl / d50 - 1) * 100, 2),
                                     "vs 200-DMA %": round((cl / d200 - 1) * 100, 2),
                                     "From 52w high %": round((cl / x.max() - 1) * 100, 2)},
@@ -1670,6 +2650,7 @@ def page_trends():
             st.caption("Technical signals describe past prices. Use them for timing, not for choosing what to buy.")
     with t3:
         sym = st.text_input("Yahoo symbol", value=ss.get("sel", "RELIANCE.NS"))
+        ovl_dd = st.multiselect("Moving averages", OVERLAYS, default=["SMA 50", "EMA 20"], key="dd_ovl")
         d = history(sym, "1y", "1d")
         if d.empty:
             st.warning("No data for that symbol.")
@@ -1683,13 +2664,19 @@ def page_trends():
             f.add_scatter(x=c.index, y=ma - 2 * sd, line=dict(color=ICE), fill="tonexty",
                           fillcolor="rgba(169,211,251,.25)", name="Lower band", row=1, col=1)
             f.add_scatter(x=c.index, y=c, line=dict(color=ROYAL, width=2), name="Price", row=1, col=1)
+            add_overlays(f, c, ovl_dd)
             f.add_scatter(x=c.index, y=rsi(c), line=dict(color=DEEP), name="RSI", row=2, col=1)
             f.add_hline(y=70, line_dash="dot", line_color=NEG, row=2, col=1)
             f.add_hline(y=30, line_dash="dot", line_color=POS, row=2, col=1)
             f.add_bar(x=c.index, y=macd - sig, marker_color=SKY, name="MACD hist", row=3, col=1)
             f.add_scatter(x=c.index, y=macd, line=dict(color=NAVY), name="MACD", row=3, col=1)
-            f.update_layout(title=f"{sym}: Bollinger bands, RSI(14), MACD")
+            f.update_layout(title=f"{sym}: Bollinger bands, RSI(14), MACD, moving averages")
             show(f, 620)
+    with t4:
+        if need_libs():
+            ml_market_lab()
+    with t5:
+        algo_lab()
 
 
 NEWS_RULES = [
@@ -2003,18 +2990,26 @@ def page_risk():
 
 def page_about():
     banner("About BlueWave", "Team project - virtual trading and investment planning.")
-    st.markdown("**Team:** " + ", ".join(TEAM))
+    st.markdown(f"**Faculty guide:** [{FACULTY[0]}]({FACULTY[1]})")
+    st.markdown("**Team**")
+    for m in TEAM:
+        st.markdown(f"- [{m}]({TEAM_LINKS[m]}) (LinkedIn)" if TEAM_LINKS.get(m) else f"- {m}")
     st.markdown("""
 - **Live data:** Yahoo Finance via the `yfinance` library (prices, charts, company profiles, ratios, news).
   NSE/BSE quotes on Yahoo can be delayed by a few minutes. Yahoo data is for personal and educational use.
 - **Company list:** the full NSE equity list (from NSE's public file) plus a search box covering every
   symbol on Yahoo Finance (NSE `.NS`, BSE `.BO`, US, and other exchanges).
 - **Virtual money only:** no real orders are placed. Accounts are saved in `bluewave_accounts/`.
+- **Methods used:** SMA/EMA, RSI, MACD, Bollinger bands; logistic regression, decision tree and random forest
+  (scikit-learn, chronological train/test split); ARDL with bounds test (statsmodels); mean-variance portfolio
+  optimisation (scipy); rule-based and ML algorithmic-trading backtests with transaction costs.
+- **Project data:** 4 banks (Bank of Baroda, Bank of India, Punjab National Bank, UCO Bank) from our
+  FA_project_template.xlsx. Put the file next to the app, upload it in Bank Research, or use the built-in copy.
 - **Not investment advice.** Portfolio suggestions are rule-based examples for learning.
   Speak to a SEBI-registered investment adviser before investing real money.
 """)
 
 
-ROUTES = dict(zip(PAGES, [page_home, page_trading, page_advisor_full, page_sector_builder, page_sectors, page_trends, page_global,
+ROUTES = dict(zip(PAGES, [page_home, page_trading, page_advisor_full, page_sector_builder, page_bank_research, page_sectors, page_trends, page_global,
                           page_alts, page_retirement, page_risk, page_about]))
 ROUTES[page]()
