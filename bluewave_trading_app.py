@@ -1,23 +1,19 @@
 """
-BlueWave - Virtual Trading with LIVE Yahoo Finance data
-=======================================================
-Team: Aditi Gupta, Prerna Gupta, Vaishali Sarangi, Kavita Srivastava,
-      Rutuja Somvanshi, Ranveer Goel
+InvestSim - Learn. Invest. Compete. Improve.
+============================================
+A stock-market simulator: virtual money, real listed companies, real (Yahoo Finance) prices.
+Team: Aditi Gupta, Prerna Gupta, Vaishali Sarangi, Kavita Srivastava, Rutuja Somvanshi, Ranveer Goel
 Faculty guide: Dr. Neha Chhabra
 
 Run locally:
     pip install -r requirements.txt
-    (or: pip install streamlit plotly pandas numpy yfinance scikit-learn statsmodels scipy openpyxl)
-    streamlit run bluewave_trading_app.py
+    streamlit run investsim_app.py
 
 Notes
-- Market data comes live from Yahoo Finance through the `yfinance` library.
-  Yahoo quotes for NSE/BSE can be delayed by a few minutes. Yahoo data is meant
-  for personal / educational use.
-- Virtual accounts are saved as JSON files in ./bluewave_accounts/.
-- On first run the app writes ./.streamlit/config.toml to force a light theme
-  (black text on white). Restart the app once after the first run.
-- Educational project. Not investment advice.
+- Market data comes from Yahoo Finance through `yfinance` (Indian quotes may be delayed a few minutes).
+- Virtual accounts are saved as JSON files in ./investsim_accounts/ (one file per investor, many portfolios each).
+- On first run the app writes ./.streamlit/config.toml for a light theme. Restart once after the first run.
+- Educational project. Virtual money only. Not investment advice.
 """
 
 import json
@@ -43,22 +39,23 @@ from plotly.subplots import make_subplots
 # 0. FORCE LIGHT THEME (so text is always black on white)
 # ----------------------------------------------------------------------------
 _CFG = Path.cwd() / ".streamlit" / "config.toml"
-if not _CFG.exists():
+if not _CFG.exists() or "#1F5FBF" in _CFG.read_text(errors="ignore"):
     try:
         _CFG.parent.mkdir(exist_ok=True)
-        _CFG.write_text('[theme]\nbase = "light"\nprimaryColor = "#1F5FBF"\n'
-                        'backgroundColor = "#FFFFFF"\nsecondaryBackgroundColor = "#EAF2FD"\n'
+        _CFG.write_text('[theme]\nbase = "light"\nprimaryColor = "#13294B"\n'
+                        'backgroundColor = "#FFFFFF"\nsecondaryBackgroundColor = "#F3F6FA"\n'
                         'textColor = "#000000"\n')
     except Exception:
         pass
 
 # ----------------------------------------------------------------------------
-# 1. THEME - blue palette, black text
+# 1. THEME - navy + green (from the InvestSim logo), dark text on light surfaces
 # ----------------------------------------------------------------------------
-NAVY, DEEP, ROYAL, AZURE, SKY, ICE, MIST = (
-    "#0A1F44", "#123C7A", "#1F5FBF", "#2F80ED", "#56A8F5", "#A9D3FB", "#E8F2FD")
-POS, NEG = "#0F9D58", "#D93025"
-BLUES = [ROYAL, SKY, NAVY, AZURE, ICE, "#7FB2E5", "#3D5A80", "#98C1D9", DEEP, "#5B8DEF"]
+NAVY, DEEP = "#13294B", "#1C3D6E"
+ROYAL, AZURE, SKY, ICE, MIST = "#1FAA59", "#16884A", "#7FCFA0", "#CDEBD8", "#EEF6F1"
+POS, NEG = "#1FAA59", "#E0352B"
+BLUES = [NAVY, ROYAL, "#5B7DB1", SKY, DEEP, "#9DB3D6", "#2E7D5B", "#C9D3E3", "#F2A541", "#8E6BBF"]
+TEXT, MUTED, LINE = "#0F1B2D", "#4A5A70", "#E3E9F1"
 TEAM = ["Aditi Gupta", "Prerna Gupta", "Vaishali Sarangi", "Kavita Srivastava",
         "Rutuja Somvanshi", "Ranveer Goel"]
 TEAM_LINKS = {"Aditi Gupta": "https://www.linkedin.com/in/aditi-gupta-b31b84287/",
@@ -69,56 +66,166 @@ TEAM_LINKS = {"Aditi Gupta": "https://www.linkedin.com/in/aditi-gupta-b31b84287/
               "Ranveer Goel": "https://www.linkedin.com/in/ranveer-goel-772a82176/"}
 FACULTY = ("Dr. Neha Chhabra", "https://www.linkedin.com/in/neha-chhabra-roy-5a522938/")
 
-pio.templates["bluewave"] = go.layout.Template(layout=dict(
-    colorway=BLUES, font=dict(family="Inter, Segoe UI, sans-serif", color="#000000", size=13),
+pio.templates["investsim"] = go.layout.Template(layout=dict(
+    colorway=BLUES, font=dict(family="Inter, Segoe UI, sans-serif", color=TEXT, size=13),
     paper_bgcolor="white", plot_bgcolor="white",
-    xaxis=dict(gridcolor="#E3ECF7", zerolinecolor="#C9DBF3"),
-    yaxis=dict(gridcolor="#E3ECF7", zerolinecolor="#C9DBF3"),
-    margin=dict(l=10, r=10, t=45, b=10), hoverlabel=dict(bgcolor="white", font_color="#000")))
-pio.templates.default = "plotly_white+bluewave"
+    xaxis=dict(gridcolor="#EEF2F7", zerolinecolor="#D5DDE8"),
+    yaxis=dict(gridcolor="#EEF2F7", zerolinecolor="#D5DDE8"),
+    margin=dict(l=10, r=10, t=48, b=10), hoverlabel=dict(bgcolor="white", font_color=TEXT)))
+pio.templates.default = "plotly_white+investsim"
 
-st.set_page_config(page_title="BlueWave", page_icon="🌊", layout="wide")
+st.set_page_config(page_title="InvestSim", page_icon="📈", layout="wide")
 
+
+NAVY_L, GREEN_L, RED_L = "#13294B", "#1FAA59", "#E0352B"
+CYCLE = 5.0          # seconds per loop for the looping version
+CANDLES = [  # (x centre, body top, body height, colour)
+    (127, 188, 26, GREEN_L), (143, 170, 34, RED_L), (160, 158, 30, RED_L),
+    (176, 136, 34, GREEN_L), (193, 112, 36, GREEN_L)]
+
+
+def _kf(name, frames):
+    body = " ".join(f"{p}%{{{css}}}" for p, css in frames)
+    return f"@keyframes {name}{{{body}}}"
+
+
+def logo_css():
+    """CSS shared by every logo on the page (inject once)."""
+    k = []
+    # ring: comet travelling around the ellipse (pathLength = 360)
+    k.append(_kf("isOrbit", [(0, "stroke-dashoffset:360"), (100, "stroke-dashoffset:0")]))
+    # candles rise one by one (stagger encoded in the keyframes so loops stay in sync)
+    for i in range(len(CANDLES)):
+        a = 2 + i * 4
+        k.append(_kf(f"isCandle{i}", [(0, "transform:scaleY(0);opacity:0"), (a, "transform:scaleY(0);opacity:0"),
+                                      (a + 6, "transform:scaleY(1);opacity:1"), (100, "transform:scaleY(1);opacity:1")]))
+    # arrows draw towards their own arrowheads (pathLength = 100)
+    k.append(_kf("isDraw", [(0, "stroke-dashoffset:100"), (30, "stroke-dashoffset:100"),
+                            (52, "stroke-dashoffset:0"), (100, "stroke-dashoffset:0")]))
+    k.append(_kf("isHead", [(0, "opacity:0;transform:scale(.4)"), (50, "opacity:0;transform:scale(.4)"),
+                            (58, "opacity:1;transform:scale(1)"), (100, "opacity:1;transform:scale(1)")]))
+    k.append(_kf("isWord", [(0, "opacity:0;transform:translateY(10px)"), (55, "opacity:0;transform:translateY(10px)"),
+                            (68, "opacity:1;transform:translateY(0)"), (100, "opacity:1;transform:translateY(0)")]))
+    k.append(_kf("isCycle", [(0, "opacity:1"), (90, "opacity:1"), (97, "opacity:0"), (100, "opacity:0")]))
+    k.append(_kf("isSplashOut", [(0, "opacity:1;visibility:visible"), (100, "opacity:0;visibility:hidden")]))
+    rules = f"""
+.is-logo .orbit {{stroke-dasharray:70 290;animation:isOrbit 3s linear infinite;}}
+.is-logo .candle {{transform-box:fill-box;transform-origin:50% 100%;}}
+.is-logo .arrow {{stroke-dasharray:100;}}
+.is-logo .head {{transform-box:fill-box;transform-origin:50% 50%;}}
+.is-logo .word {{transform-box:fill-box;}}
+.is-loop .cyc {{animation:isCycle {CYCLE}s linear infinite;}}
+.is-loop .arrow {{animation:isDraw {CYCLE}s ease-out infinite;}}
+.is-loop .head {{animation:isHead {CYCLE}s ease-out infinite;}}
+.is-loop .word {{animation:isWord {CYCLE}s ease-out infinite;}}
+.is-once .arrow {{animation:isDraw 3.2s ease-out 1 forwards;}}
+.is-once .head {{animation:isHead 3.2s ease-out 1 forwards;}}
+.is-once .word {{animation:isWord 3.2s ease-out 1 forwards;}}
+.is-static .arrow {{stroke-dashoffset:0;}}
+.is-splash {{position:fixed;inset:0;z-index:999999;background:#FFFFFF;display:flex;align-items:center;
+  justify-content:center;animation:isSplashOut .6s ease-in 4.2s forwards;pointer-events:none;}}
+@media (prefers-reduced-motion: reduce) {{ .is-logo * {{animation:none !important;stroke-dashoffset:0 !important;}} }}
+"""
+    for i in range(len(CANDLES)):
+        rules += (f".is-loop .c{i} {{animation:isCandle{i} {CYCLE}s ease-out infinite;}}\n"
+                  f".is-once .c{i} {{animation:isCandle{i} 3.2s ease-out 1 forwards;}}\n")
+    return "<style>" + "\n".join(k) + rules + "</style>"
+
+
+def logo_svg(mode="loop", width=260, uid="a", wordmark=True):
+    """mode: 'loop' (repeats), 'once' (plays once, stays), 'static' (only the ring moves)."""
+    h = 380 if wordmark else 300
+    clip = f"isFront{uid}"
+    ring = 'cx="160" cy="150" rx="128" ry="44"'
+    candles = ""
+    for i, (x, top, ht, col) in enumerate(CANDLES):
+        candles += (f'<g class="candle c{i}"><line x1="{x}" y1="{top-10}" x2="{x}" y2="{top+ht+10}" '
+                    f'stroke="{col}" stroke-width="2.4" stroke-linecap="round"/>'
+                    f'<rect x="{x-5}" y="{top}" width="10" height="{ht}" rx="1.5" fill="{col}"/></g>')
+    word = (f'<text class="word" x="160" y="352" text-anchor="middle" font-family="Poppins, Segoe UI, Arial, sans-serif" '
+            f'font-weight="800" font-size="56" letter-spacing="-1"><tspan fill="{NAVY_L}">Invest</tspan>'
+            f'<tspan fill="{GREEN_L}">Sim</tspan></text>') if wordmark else ""
+    return f"""<svg class="is-logo is-{mode}" width="{width}" viewBox="0 0 320 {h}" role="img" aria-label="InvestSim logo"
+ xmlns="http://www.w3.org/2000/svg">
+<defs><clipPath id="{clip}"><rect x="0" y="150" width="320" height="160"/></clipPath></defs>
+<g transform="rotate(-16 160 150)">
+  <ellipse {ring} fill="none" stroke="#C9D3E3" stroke-width="3" opacity=".7"/>
+  <ellipse class="orbit" {ring} pathLength="360" fill="none" stroke="{GREEN_L}" stroke-width="9" stroke-linecap="round"/>
+</g>
+<g fill="{NAVY_L}">
+  <path d="M104 38 H216 V58 Q200 58 196 66 H124 Q120 58 104 58 Z"/>
+  <rect x="134" y="64" width="52" height="172"/>
+  <path d="M104 262 H216 V242 Q200 242 196 234 H124 Q120 242 104 242 Z"/>
+</g>
+<g class="cyc">
+  {candles}
+  <path class="arrow" pathLength="100" d="M212 152 C 172 200, 124 226, 74 238" fill="none" stroke="{RED_L}"
+   stroke-width="11" stroke-linecap="round"/>
+  <polygon class="head" points="50,244 73,249 67,226" fill="{RED_L}"/>
+  <path class="arrow" pathLength="100" d="M66 222 C 120 150, 190 118, 244 66" fill="none" stroke="{GREEN_L}"
+   stroke-width="11" stroke-linecap="round"/>
+  <polygon class="head" points="264,46 255,75 236,56" fill="{GREEN_L}"/>
+  {word}
+</g>
+<g transform="rotate(-16 160 150)" clip-path="url(#{clip})">
+  <ellipse class="orbit" {ring} pathLength="360" fill="none" stroke="{GREEN_L}" stroke-width="9" stroke-linecap="round"/>
+</g>
+</svg>"""
+
+
+def splash_html():
+    return f'<div class="is-splash">{logo_svg("once", 340, "splash")}</div>'
+
+
+
+st.markdown(logo_css(), unsafe_allow_html=True)
 st.markdown(f"""
 <style>
-.stApp {{background:#FFFFFF;}}
-.stApp, .stApp p, .stApp li, .stApp label, .stApp span, .stApp h1, .stApp h2, .stApp h3,
-.stApp h4, .stApp h5, .stApp small, .stApp td, .stApp th, .stApp div[data-testid="stMarkdownContainer"],
-.stApp div[data-testid="stCaptionContainer"], div[data-testid="stMetricLabel"] *,
-div[data-testid="stMetricValue"], div[data-testid="stMetricValue"] * {{color:#000000 !important;}}
-div[data-testid="stCaptionContainer"] * {{color:#333333 !important;}}
+.stApp {{background:#F7F9FC;}}
+.stApp, .stApp p, .stApp li, .stApp label, .stApp span, .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5,
+.stApp small, .stApp td, .stApp th, .stApp div[data-testid="stMarkdownContainer"],
+div[data-testid="stMetricLabel"] *, div[data-testid="stMetricValue"], div[data-testid="stMetricValue"] * {{color:{TEXT} !important;}}
+div[data-testid="stCaptionContainer"], div[data-testid="stCaptionContainer"] * {{color:{MUTED} !important;}}
 input, textarea, div[data-baseweb="input"], div[data-baseweb="input"] *, div[data-baseweb="select"] > div,
-div[data-baseweb="select"] *, div[data-baseweb="textarea"] {{background:#FFFFFF !important;color:#000 !important;}}
-div[data-baseweb="popover"] *, ul[role="listbox"], ul[role="listbox"] * {{background:#FFFFFF !important;color:#000 !important;}}
-div[data-testid="stExpander"] details, div[data-testid="stExpander"] summary {{background:#FFFFFF !important;}}
-section[data-testid="stSidebar"] {{background: linear-gradient(180deg,{NAVY},{DEEP});}}
-section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] label, section[data-testid="stSidebar"] span,
-section[data-testid="stSidebar"] h1, section[data-testid="stSidebar"] h2, section[data-testid="stSidebar"] h3,
-section[data-testid="stSidebar"] small, section[data-testid="stSidebar"] div[data-testid="stCaptionContainer"] *
-{{color:#FFFFFF !important;}}
-section[data-testid="stSidebar"] input, section[data-testid="stSidebar"] div[data-baseweb="input"] *
-{{color:#000 !important;}}
-div[data-testid="stMetricValue"] > div {{font-size:1.45rem !important;}}
-div[data-testid="stMetric"] {{background:#FFFFFF;border:1px solid #CFE0F7;border-radius:12px;padding:10px 14px;}}
-.bw-top {{font-size:2.1rem;font-weight:800;color:{DEEP} !important;letter-spacing:.5px;margin:-30px 0 6px 0;}}
-.bw-top span {{color:{DEEP} !important;}}
-.bw-banner {{background:#FFFFFF;border:1px solid #CFE0F7;border-left:6px solid {ROYAL};border-radius:0;
-  padding:12px 20px;margin-bottom:14px;}}
-.bw-banner h2 {{margin:0;color:#000 !important;}}
-.bw-banner p {{margin:2px 0 0 0;color:#222 !important;}}
-.bw-card {{background:#FFFFFF;border:1px solid #CFE0F7;border-radius:12px;padding:12px 16px;margin-bottom:10px;}}
-.bw-tag {{display:inline-block;background:{MIST};color:{DEEP} !important;border-radius:999px;padding:2px 10px;
+div[data-baseweb="select"] *, div[data-baseweb="textarea"] {{background:#FFFFFF !important;color:{TEXT} !important;}}
+div[data-baseweb="popover"] *, ul[role="listbox"], ul[role="listbox"] * {{background:#FFFFFF !important;color:{TEXT} !important;}}
+div[data-testid="stMultiSelectTagsContainer"] span[data-tag], div[data-baseweb="select"] [data-baseweb="tag"]
+{{background:{MIST} !important;border:1px solid {ICE} !important;}}
+div[data-testid="stMultiSelectTagsContainer"] span[data-tag] *, div[data-baseweb="select"] [data-baseweb="tag"] *
+{{background:transparent !important;color:{NAVY} !important;fill:{NAVY} !important;}}
+div[data-testid="stExpander"] details {{background:#FFFFFF !important;border:1px solid {LINE};border-radius:12px;}}
+section[data-testid="stSidebar"] {{background:#FFFFFF;border-right:1px solid {LINE};}}
+section[data-testid="stSidebar"] div[role="radiogroup"] label {{padding:6px 10px;border-radius:10px;margin:1px 0;}}
+section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {{background:{MIST};}}
+section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) p {{color:{AZURE} !important;font-weight:700;}}
+div[data-testid="stMetric"] {{background:#FFFFFF;border:1px solid {LINE};border-radius:14px;padding:12px 16px;
+  box-shadow:0 1px 2px rgba(19,41,75,.04);}}
+div[data-testid="stMetricValue"] > div {{font-size:1.4rem !important;font-weight:700;}}
+.bw-banner {{margin:0 0 12px 0;padding:0 0 10px 0;border-bottom:1px solid {LINE};}}
+.bw-banner h2 {{margin:0;font-size:1.55rem;color:{NAVY} !important;}}
+.bw-banner p {{margin:2px 0 0 0;color:{MUTED} !important;}}
+.bw-card, .is-card {{background:#FFFFFF;border:1px solid {LINE};border-radius:14px;padding:14px 18px;margin-bottom:10px;
+  box-shadow:0 1px 2px rgba(19,41,75,.04);}}
+.is-tile {{height:120px;overflow:hidden;}}
+.is-done {{border-color:{ROYAL};background:#F3FBF6;}}
+.bw-tag {{display:inline-block;background:{MIST};color:{AZURE} !important;border-radius:999px;padding:2px 10px;
   margin:2px;font-size:.78rem;font-weight:600;}}
-.bw-nav {{height:128px;overflow:hidden;}}
-.bw-member {{background:{MIST};border:1px solid #CFE0F7;border-radius:12px;padding:14px;text-align:center;
-  font-weight:600;font-size:1.05rem;}}
-.stButton>button, .stDownloadButton>button {{background:{ROYAL};border:0;border-radius:8px;}}
-.stButton>button p, .stButton>button span, .stButton>button div {{color:#FFFFFF !important;}}
-.stButton>button:hover {{background:{AZURE};}}
-.stTabs [data-baseweb="tab"] p {{color:{DEEP} !important;font-weight:600;}}
+.bw-nav {{height:120px;overflow:hidden;}}
+.is-member, .bw-member {{background:#FFFFFF;border:1px solid {LINE};border-radius:12px;padding:12px;text-align:center;
+  font-weight:600;color:{NAVY} !important;margin-bottom:10px;}}
+.is-hero h1 {{font-size:2.2rem;margin:0 0 6px 0;color:{NAVY} !important;line-height:1.15;}}
+.is-hero p {{font-size:1.05rem;color:{MUTED} !important;}}
+.is-brand {{display:flex;align-items:center;gap:8px;margin:-8px 0 10px 0;}}
+.is-brand span.w {{font-weight:800;font-size:1.45rem;letter-spacing:-.5px;color:{NAVY} !important;}}
+.is-brand span.w b {{color:{ROYAL} !important;}}
+.stButton>button, .stDownloadButton>button, .stFormSubmitButton>button {{background:{NAVY};border:0;border-radius:10px;}}
+.stButton>button p, .stButton>button span, .stButton>button div, .stDownloadButton>button *, .stFormSubmitButton>button *
+{{color:#FFFFFF !important;}}
+.stButton>button:hover, .stDownloadButton>button:hover {{background:{AZURE};}}
+.stTabs [data-baseweb="tab"] p {{color:{MUTED} !important;font-weight:600;}}
+.stTabs [aria-selected="true"] p {{color:{NAVY} !important;}}
+.stTabs [data-baseweb="tab-highlight"] {{background:{ROYAL} !important;}}
 </style>""", unsafe_allow_html=True)
-
-st.markdown('<div class="bw-top"><span>🌊 BlueWave</span></div>', unsafe_allow_html=True)
 
 
 def banner(title, subtitle):
@@ -229,6 +336,21 @@ THEMES = [
 # ----------------------------------------------------------------------------
 # 3. LIVE DATA LAYER (Yahoo Finance via yfinance)
 # ----------------------------------------------------------------------------
+_YF_PERIODS = ("1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max")
+
+
+def _yf_period(period):
+    """Yahoo accepts only certain periods. Map e.g. '3y' -> fetch '5y' and trim to the last 3 years."""
+    if period in _YF_PERIODS:
+        return period, None
+    m = re.fullmatch(r"(\d+)y", str(period))
+    if m:
+        n = int(m.group(1))
+        fetch = next((f"{v}y" for v in (1, 2, 5, 10) if v >= n), "max")
+        return fetch, pd.Timestamp.today().normalize() - pd.DateOffset(years=n)
+    return period, None
+
+
 def _naive(idx):
     return idx.tz_localize(None) if getattr(idx, "tz", None) is not None else idx
 
@@ -255,9 +377,10 @@ def quote(sym):
 @st.cache_data(ttl=120, show_spinner=False)
 def history(sym, period="1y", interval="1d"):
     try:
-        df = yf.Ticker(sym).history(period=period, interval=interval, auto_adjust=True)
+        p, cut_ = _yf_period(period)
+        df = yf.Ticker(sym).history(period=p, interval=interval, auto_adjust=True)
         df.index = _naive(df.index)
-        return df
+        return df[df.index >= cut_] if cut_ is not None else df
     except Exception:
         return pd.DataFrame()
 
@@ -267,8 +390,11 @@ def closes(symbols, period="1y", interval="1d"):
     """Batch close prices for a tuple of tickers -> DataFrame (columns = tickers)."""
     symbols = tuple(symbols)
     try:
-        df = yf.download(list(symbols), period=period, interval=interval, auto_adjust=True,
+        p, cut_ = _yf_period(period)
+        df = yf.download(list(symbols), period=p, interval=interval, auto_adjust=True,
                          progress=False, group_by="column", threads=True)
+        if cut_ is not None and df is not None and not df.empty:
+            df = df[_naive(df.index) >= cut_]
     except Exception:
         return pd.DataFrame()
     if df is None or df.empty:
@@ -497,7 +623,7 @@ def div_yield(i):
 # ----------------------------------------------------------------------------
 # 4. VIRTUAL ACCOUNT (saved to disk)
 # ----------------------------------------------------------------------------
-DATA_DIR = Path.cwd() / "bluewave_accounts"
+DATA_DIR = Path.cwd() / "investsim_accounts"
 PROFILES = ["Very conservative", "Conservative", "Moderate", "Growth", "Aggressive"]
 LIMITS = {"Very conservative": (5, 20), "Conservative": (8, 25), "Moderate": (10, 30),
           "Growth": (15, 35), "Aggressive": (20, 40)}        # max % per stock, per sector
@@ -505,29 +631,37 @@ ss = st.session_state
 
 
 def new_account(capital=10_00_000.0):
+    """One portfolio."""
     return dict(cash=float(capital), start=float(capital), holdings={}, txns=[], realized=0.0,
-                orders=[], profile=None, watch=["^NSEI", "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS"],
-                created=datetime.now().isoformat(timespec="seconds"))
+                orders=[], profile=None, flags={}, created=datetime.now().isoformat(timespec="seconds"))
+
+
+def new_user():
+    return {"display": None, "group": "", "active": "Main portfolio", "portfolios": {"Main portfolio": new_account()}}
 
 
 def acct_file(name):
     return DATA_DIR / f"{re.sub(r'[^a-z0-9_-]', '_', name.strip().lower()) or 'demo'}.json"
 
 
-def load_account(name):
+def load_user(name):
     f = acct_file(name)
     if f.exists():
         try:
-            return json.loads(f.read_text())
+            d = json.loads(f.read_text())
+            if "portfolios" not in d:                       # older single-portfolio file
+                d = {"display": None, "group": "", "active": "Main portfolio", "portfolios": {"Main portfolio": d}}
+            return d
         except Exception:
             pass
-    return new_account()
+    return new_user()
 
 
 def save_account():
     try:
+        ss.user["portfolios"][ss.user["active"]] = ss.acct
         DATA_DIR.mkdir(exist_ok=True)
-        acct_file(ss.acct_name).write_text(json.dumps(ss.acct, default=str, indent=1))
+        acct_file(ss.acct_name).write_text(json.dumps(ss.user, default=str, indent=1))
     except Exception as e:
         st.toast(f"Could not save account: {e}")
 
@@ -628,9 +762,7 @@ def holdings_table():
 # ----------------------------------------------------------------------------
 # 5. NAVIGATION
 # ----------------------------------------------------------------------------
-PAGES = ["🏠 Home", "💹 Trading Desk", "🧭 Portfolio Advisor", "🧱 Sector Builder", "🏦 Bank Research", "📊 Sector Analysis", "📈 Market Trends",
-         "🌍 Global News → India", "💎 Alternative Investments", "🏖️ Retirement Planner",
-         "🛡️ Risk Map", "ℹ️ About"]
+PAGES = ["🏠 Home", "🔎 Explore", "💼 Portfolio", "🏆 Compete", "🧠 Coach", "🏦 Bank Lab", "ℹ️ About"]
 if "nav" not in ss:
     ss.nav = PAGES[0]
 
@@ -640,18 +772,35 @@ def go_to(p):
 
 
 with st.sidebar:
-    st.markdown("## 🌊 BlueWave")
-    name = st.text_input("Investor name (your virtual account)", value=ss.get("acct_name", "demo"))
+    st.markdown(f'<div class="is-brand">{logo_svg("static", 46, "side", wordmark=False)}'
+                '<span class="w">Invest<b>Sim</b></span></div>', unsafe_allow_html=True)
+    name = st.text_input("Investor name", value=ss.get("acct_name", "demo"))
     if ss.get("acct_name") != name:
         ss.acct_name = name
-        ss.acct = load_account(name)
+        ss.user = load_user(name)
+        ss.acct = ss.user["portfolios"][ss.user["active"]]
+    pnames = list(ss.user["portfolios"])
+    act = st.selectbox("Portfolio", pnames, index=pnames.index(ss.user["active"]))
+    if act != ss.user["active"]:
+        ss.user["active"] = act
+        ss.acct = ss.user["portfolios"][act]
+        save_account()
+        st.rerun()
+    with st.expander("➕ New portfolio"):
+        nn = st.text_input("Name", placeholder="e.g. Long-term, High growth, Low risk")
+        cap = st.number_input("Virtual money (₹)", 10_000, 10_00_00_000, 10_00_000, step=50_000, key="np_cap")
+        if st.button("Create portfolio") and nn.strip() and nn.strip() not in ss.user["portfolios"]:
+            ss.user["portfolios"][nn.strip()] = new_account(cap)
+            ss.user["active"] = nn.strip()
+            ss.acct = ss.user["portfolios"][nn.strip()]
+            save_account()
+            st.rerun()
     page = st.radio("Navigate", PAGES, key="nav", label_visibility="collapsed")
     st.divider()
     is_open, now = market_status()
-    st.markdown(f"**NSE:** {'🟢 Open' if is_open else '🔴 Closed'} · {now:%d %b %H:%M} IST")
-    st.markdown(f"**Cash:** {short_inr(ss.acct['cash'])}")
-    st.markdown(f"**Risk profile:** {profile()}")
-    if st.button("🔄 Refresh live data"):
+    st.markdown(f"**NSE** {'🟢 open' if is_open else '🔴 closed'} · {now:%d %b, %H:%M} IST")
+    st.markdown(f"**Cash** {short_inr(ss.acct['cash'])} · **Profile** {profile()}")
+    if st.button("🔄 Refresh live data", width="stretch"):
         st.cache_data.clear()
         st.rerun()
     st.caption("Live data: Yahoo Finance (may be delayed a few minutes).")
@@ -672,40 +821,6 @@ def market_strip(auto=True):
             else:
                 c.metric(lbl, "—")
     _strip()
-
-
-# ----------------------------------------------------------------------------
-# 6. PAGES
-# ----------------------------------------------------------------------------
-def page_home():
-    banner("Welcome to BlueWave", "Virtual trading with live market data, portfolio advice by risk profile, "
-           "and planning tools - all in one place.")
-    st.subheader("Our team")
-    cols = st.columns(3)
-    for i, m in enumerate(TEAM):
-        cols[i % 3].markdown(f'<div class="bw-member">👤 {m}</div><br>', unsafe_allow_html=True)
-    st.markdown(f'<div class="bw-member">🎓 {FACULTY[0]}</div><br>', unsafe_allow_html=True)
-    st.subheader("Live market")
-    market_strip()
-    st.subheader("Explore the app")
-    desc = {
-        "💹 Trading Desk": "Buy and sell any Yahoo-listed stock with virtual money at live prices. Company profile and key ratios.",
-        "🧭 Portfolio Advisor": "Risk quiz, advice by profile, and portfolio optimisation (efficient frontier) for 1-5 years.",
-        "🧱 Sector Builder": "Pick one or many sectors. BlueWave builds a basket that fits your risk profile.",
-        "🏦 Bank Research": "Our FA project: 4 banks' data, logistic regression / decision tree / random forest, and ARDL.",
-        "📊 Sector Analysis": "Live NSE sector indices: returns, ranking, risk vs return.",
-        "📈 Market Trends": "Trend scanner, SMA/EMA indicators, ML price prediction and algo-trading backtests.",
-        "🌍 Global News → India": "Live world news and how global markets move Indian sectors.",
-        "💎 Alternative Investments": "Gold, REITs, InvITs, G-Secs and more - with live prices.",
-        "🏖️ Retirement Planner": "Corpus needed, SIP required and a fixed-income plan.",
-        "🛡️ Risk Map": "Risk register, portfolio health checks and stress tests.",
-        "ℹ️ About": "Data sources, limits and disclaimer.",
-    }
-    cols = st.columns(3)
-    for i, (p, d) in enumerate(desc.items()):
-        with cols[i % 3]:
-            st.markdown(f'<div class="bw-card bw-nav"><b>{p}</b><br><small>{d}</small></div>', unsafe_allow_html=True)
-            st.button(f"Open {p.split(' ', 1)[1]}", key=f"go_{i}", on_click=go_to, args=(p,), width="stretch")
 
 
 def ratio_rows(i):
@@ -739,6 +854,39 @@ def ratio_rows(i):
     return pd.DataFrame(rows, columns=["Group", "Ratio", "Value", "What it means", "Conservative check"])
 
 
+@st.cache_data(ttl=7 * 86400, show_spinner=False)
+def _wiki_summary(name):
+    from urllib.parse import quote as _q
+    q = re.sub(r"\b(Limited|Ltd\.?|Inc\.?|Corporation|Corp\.?|PLC)\b", "", name).strip(" .,")
+    hdr = {"User-Agent": "InvestSim/1.0 (education project)"}
+    req = urllib.request.Request("https://en.wikipedia.org/w/api.php?action=opensearch&limit=1&namespace=0&format=json&search="
+                                 + _q(q), headers=hdr)
+    with urllib.request.urlopen(req, timeout=8) as r:
+        hits = json.loads(r.read())[1]
+    if not hits:
+        raise _NoData(name)
+    req = urllib.request.Request("https://en.wikipedia.org/api/rest_v1/page/summary/" + _q(hits[0].replace(" ", "_")), headers=hdr)
+    with urllib.request.urlopen(req, timeout=8) as r:
+        js = json.loads(r.read())
+    if not js.get("extract"):
+        raise _NoData(name)
+    return js["extract"], js.get("content_urls", {}).get("desktop", {}).get("page", "")
+
+
+def wiki_summary(name):
+    try:
+        return _wiki_summary(name)
+    except Exception:
+        return None, None
+
+
+def _num_txt(v, dec=2):
+    try:
+        return f"{float(v):,.{dec}f}"
+    except (TypeError, ValueError):
+        return "n/a"
+
+
 def company_panel(sym):
     i = info(sym)
     if not i:
@@ -753,18 +901,26 @@ def company_panel(sym):
     with c1:
         st.markdown(tags([x for x in [i.get("sector"), i.get("industry"), i.get("country"),
                                       i.get("exchange"), i.get("currency")] if x]), unsafe_allow_html=True)
-        st.write(i.get("longBusinessSummary") or "Description not available from Yahoo right now.")
+        if i.get("longBusinessSummary"):
+            st.write(i["longBusinessSummary"])
+        else:
+            txt, url = wiki_summary(i.get("longName") or i.get("shortName") or name_of(sym))
+            if txt:
+                st.write(txt)
+                st.caption(f"Description from [Wikipedia]({url}) - Yahoo's profile was unavailable.")
+            else:
+                st.write("Description not available right now.")
         if i.get("website"):
             st.markdown(f"Website: [{i['website']}]({i['website']})")
     with c2:
         cur = i.get("currency", "")
         facts = {
             "Market cap": (short_inr(i["marketCap"] * fx_inr(cur)) if i.get("marketCap") else "n/a"),
-            "52-week range": f"{i.get('fiftyTwoWeekLow', 'n/a')} - {i.get('fiftyTwoWeekHigh', 'n/a')} {cur}",
-            "EPS (trailing)": i.get("trailingEps", "n/a"),
-            "Book value / share": i.get("bookValue", "n/a"),
-            "Analyst target (mean)": i.get("targetMeanPrice", "n/a"),
-            "Analyst view": str(i.get("recommendationKey", "n/a")).replace("_", " ").title(),
+            "52-week range": f"{_num_txt(i.get('fiftyTwoWeekLow'))} - {_num_txt(i.get('fiftyTwoWeekHigh'))} {cur}",
+            "EPS (trailing)": _num_txt(i.get("trailingEps")),
+            "Book value / share": _num_txt(i.get("bookValue")),
+            "Analyst target (mean)": _num_txt(i.get("targetMeanPrice")),
+            "Analyst view": str(i.get("recommendationKey") or "n/a").replace("_", " ").title(),
             "Employees": f"{i['fullTimeEmployees']:,}" if i.get("fullTimeEmployees") else "n/a",
         }
         st.dataframe(pd.DataFrame(facts.items(), columns=["Fact", "Value"]).astype(str), hide_index=True, width="stretch")
@@ -791,8 +947,8 @@ def company_panel(sym):
 
 
 def page_trading():
-    banner("Trading Desk", f"Trade with virtual money at live Yahoo Finance prices. Guardrails follow your "
-           f"risk profile: {profile()} (max {LIMITS[profile()][0]}% per stock, {LIMITS[profile()][1]}% per sector).")
+    st.caption(f"Virtual money, live Yahoo prices. Guardrails follow your risk profile: {profile()} "
+               f"(max {LIMITS[profile()][0]}% per stock, {LIMITS[profile()][1]}% per sector).")
     A = ss.acct
     auto = st.toggle("Auto-refresh live prices every 30 s", value=True)
     market_strip(auto)
@@ -906,42 +1062,9 @@ def page_trading():
                               increasing_line_color=ROYAL, decreasing_line_color=NEG, row=1, col=1)
             add_overlays(f, d.Close, ovl)
             f.add_bar(x=d.index, y=d.Volume, marker_color=ICE, name="Volume", row=2, col=1)
-            f.update_layout(title=f"{sym} · {per} (live from Yahoo)", xaxis_rangeslider_visible=False,
-                            legend=dict(orientation="h", y=1.08))
+            f.update_layout(title=dict(text=f"{sym} · {per} (live from Yahoo)", y=0.98), xaxis_rangeslider_visible=False,
+                            legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0), margin=dict(t=95))
             show(f, 470)
-
-    st.subheader("Your holdings (live)")
-    if len(hdf):
-        c1, c2 = st.columns([2, 1])
-        c1.dataframe(hdf, hide_index=True, width="stretch")
-        sec = hdf.groupby("Sector")["Value ₹"].sum().reset_index()
-        sec.loc[len(sec)] = ["Cash", A["cash"]]
-        with c2:
-            show(px.pie(sec, names="Sector", values="Value ₹", hole=0.55, title="Allocation incl. cash"), 330)
-        sell_sym = st.selectbox("Quick sell all of", hdf.Symbol)
-        if st.button("Sell entire position"):
-            qq = quote(sell_sym)
-            ok, msg = execute(sell_sym, "SELL", int(A["holdings"][sell_sym]["qty"]), qq["last"], qq["currency"])
-            (st.success if ok else st.error)(msg)
-            st.rerun()
-    else:
-        st.info("No holdings yet. Place a BUY order above, or use Portfolio Advisor to invest a full plan.")
-    if A["orders"]:
-        st.subheader("Open limit orders")
-        st.dataframe(pd.DataFrame(A["orders"]), hide_index=True, width="stretch")
-        if st.button("Cancel all open orders"):
-            A["orders"] = []
-            save_account()
-            st.rerun()
-    if A["txns"]:
-        with st.expander("Transaction history"):
-            st.dataframe(pd.DataFrame(A["txns"][::-1]), hide_index=True, width="stretch")
-    with st.expander("Reset virtual account"):
-        cap = st.number_input("Starting virtual capital (₹)", 10_000, 10_00_00_000, 10_00_000, step=50_000)
-        if st.button("Reset account"):
-            ss.acct = new_account(cap)
-            save_account()
-            st.rerun()
 
     st.divider()
     company_panel(sym)
@@ -1014,7 +1137,7 @@ def score_stocks(df, prof):
 
 
 def page_advisor():
-    banner("Portfolio Advisor", "Answer 7 questions. BlueWave builds a portfolio for your risk profile using live "
+    banner("Plan & profile", "Answer 7 questions. InvestSim builds a portfolio for your risk profile using live "
            "Yahoo data, then you can invest it with virtual money.")
     score = 0
     with st.form("quiz"):
@@ -1114,7 +1237,7 @@ def page_advisor():
                     else:
                         fails.append(m)
             save_account()
-            st.success(f"Bought {done} instruments. See them on the Trading Desk.")
+            st.success(f"Bought {done} instruments. See them in Portfolio → Holdings.")
             for m in fails:
                 st.error(m)
 
@@ -1235,7 +1358,7 @@ def profile_advice(prof):
              f"<b>Rebalance:</b> {p['rebalance']}")
     with c2:
         card(f"<b>Sector approach</b><br><small>{p['sectors']}</small><br><br><b>Tax tip</b><br><small>{p['tax']}</small>")
-    st.button("🧱 Build a sector portfolio for this profile", on_click=go_to, args=("🧱 Sector Builder",))
+    st.button("🧱 Build a sector portfolio (Portfolio → Build by sector)", on_click=go_to, args=("💼 Portfolio",))
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
@@ -1477,11 +1600,11 @@ def buy_basket(rows, prof, note):
 def page_sector_builder():
     prof = profile()
     R = RULES[prof]
-    banner("Sector Portfolio Builder", f"Invest in one or many sectors - BlueWave keeps it inside your risk profile "
+    banner("Sector Portfolio Builder", f"Invest in one or many sectors - InvestSim keeps it inside your risk profile "
            f"({prof}). Live Yahoo data.")
     if not ss.acct.get("profile"):
         st.info("You have not taken the risk quiz yet, so the default 'Conservative' profile is used.")
-        st.button("🧭 Take the risk quiz", on_click=go_to, args=("🧭 Portfolio Advisor",))
+        st.button("🧭 Take the risk quiz (Portfolio → Plan & profile)", on_click=go_to, args=("💼 Portfolio",))
     rt = pd.DataFrame([{**{"Profile": p}, "Min sectors": r["min_sec"], "Max per sector %": r["max_sec"],
                         "Max per high-risk sector %": r["risky"], "Stocks per sector": str(r["n"]) if r["n"] else "ETF only",
                         "Core Nifty ETF % (core+satellite)": int(r["core"] * 100)} for p, r in RULES.items()])
@@ -1500,7 +1623,7 @@ def page_sector_builder():
     c1, c2, c3 = st.columns(3)
     approach = c1.radio("Approach", ["Core + satellite (recommended)", "Sectors only"],
                         help="Core = Nifty 50 ETF for safety. Satellite = your chosen sectors.")
-    wmode = c2.radio("Sector split", ["Let BlueWave decide (by risk)", "Set my own split"])
+    wmode = c2.radio("Sector split", ["Let InvestSim decide (by risk)", "Set my own split"])
     extended = c3.checkbox("Also consider other Nifty 500 companies", value=False,
                            help="Adds more stocks per sector from NSE's official Nifty 500 list (slower).")
     if not sel:
@@ -2176,79 +2299,6 @@ ARDL_REGRESSORS = {"Nifty Bank": "^NSEBANK", "Nifty 50": "^NSEI", "USD/INR": "IN
                    "India VIX": "^INDIAVIX", "US 10Y yield": "^TNX", "Gold": "GC=F"}
 
 
-def ardl_market(sym, regs, years, freq, maxlag):
-    import warnings
-    from statsmodels.stats.stattools import durbin_watson, jarque_bera
-    from statsmodels.tsa.ardl import UECM, ardl_select_order
-    from statsmodels.tsa.stattools import adfuller
-    warnings.filterwarnings("ignore")
-    tick = {"Stock": sym, **{r: ARDL_REGRESSORS[r] for r in regs}}
-    c = closes(tuple(tick.values()), f"{years}y")
-    if c.empty or any(t not in c for t in tick.values()):
-        st.error("Could not load all series from Yahoo.")
-        return
-    c = c.rename(columns={v: k for k, v in tick.items()})
-    c = c.resample("W-FRI" if freq == "Weekly" else "ME").last().dropna()
-    lv = np.log(c.where(c > 0))
-    if "US 10Y yield" in lv:
-        lv["US 10Y yield"] = c["US 10Y yield"]
-    lv = lv.dropna()
-    if len(lv) < 30:
-        st.warning(f"Only {len(lv)} observations. Use weekly data or more years (need 30+).")
-        return
-    st.markdown(f"**Data:** {len(lv)} {freq.lower()} observations, log levels (US 10Y yield in % points).")
-    adf = []
-    for col in lv:
-        p0, p1 = adfuller(lv[col], autolag="AIC")[1], adfuller(lv[col].diff().dropna(), autolag="AIC")[1]
-        adf.append({"Series": col, "ADF p-value (level)": round(p0, 3), "ADF p-value (1st difference)": round(p1, 3),
-                    "Order": "I(0)" if p0 < 0.05 else "I(1)" if p1 < 0.05 else "I(2)? - not allowed"})
-    st.markdown("**Step 1 - Stationarity (ADF test).** ARDL works when series are I(0) or I(1), never I(2).")
-    st.dataframe(pd.DataFrame(adf), hide_index=True, width="stretch")
-    y, X = lv["Stock"], lv.drop(columns="Stock")
-    sel = ardl_select_order(y, maxlag, X, maxlag, trend="c", ic="aic")
-    res = sel.model.fit()
-    order = sel.model.ardl_order
-    st.markdown(f"**Step 2 - Model chosen by AIC:** ARDL{tuple(order)} (lags of stock, then each regressor)")
-    m = st.columns(4)
-    m[0].metric("R²", f"{res.rsquared:.3f}" if hasattr(res, "rsquared") else "—")
-    m[1].metric("AIC", f"{res.aic:.1f}")
-    m[2].metric("Durbin-Watson", f"{durbin_watson(res.resid):.2f}", help="Near 2 = no autocorrelation in errors")
-    m[3].metric("Jarque-Bera p", f"{jarque_bera(res.resid)[1]:.3f}", help="Above 0.05 = errors look normal")
-    tab = pd.DataFrame({"Coefficient": res.params, "Std error": res.bse, "p-value": res.pvalues}).round(4)
-    st.dataframe(tab, width="stretch")
-    lags = max(1, order[0])
-    xo = {k: max(1, v) for k, v in zip(X.columns, order[1:])}
-    try:
-        u = UECM(y, lags, X, xo, trend="c").fit()
-        b = u.bounds_test(case=3)
-        pv = np.atleast_1d(np.asarray(b.pvalue, dtype=float))
-        p_low, p_up = (pv[0], pv[-1]) if len(pv) > 1 else (pv[0], pv[0])
-        concl = ("Cointegration: a stable long-run relationship exists." if p_up < 0.05 else
-                 "No long-run relationship." if p_low > 0.05 else "Inconclusive (between the bounds).")
-        st.markdown("**Step 3 - Bounds test for a long-run relationship (Pesaran et al., case 3).**")
-        m = st.columns(3)
-        m[0].metric("F-statistic", f"{float(b.statistic):.2f}")
-        m[1].metric("p-value (I(0) / I(1) bound)", f"{p_low:.3f} / {p_up:.3f}")
-        m[2].metric("Speed of adjustment", f"{u.params.get('Stock.L1', np.nan):.3f}",
-                    help="Negative = gaps from the long-run level close over time")
-        st.info(concl)
-        lr = (-u.ci_params.drop(["Stock", "const"], errors="ignore")).rename("Long-run elasticity")
-        st.markdown("**Long-run effects** (a 1% rise in the regressor → % change in the stock, in the long run):")
-        st.dataframe(lr.round(3).to_frame(), width="stretch")
-        top = lr.abs().idxmax()
-        card(f"<b>Analysis</b><br>• In the long run, the stock moves most with <b>{top}</b> "
-             f"(elasticity {lr[top]:+.2f}).<br>• Speed of adjustment {u.params.get('Stock.L1', np.nan):.3f}: "
-             f"about {abs(u.params.get('Stock.L1', 0))*100:.0f}% of any gap from the long-run level closes each "
-             f"{'week' if freq=='Weekly' else 'month'}.<br>• {concl}")
-    except Exception as e:
-        st.warning(f"Bounds test could not run for this specification ({e}).")
-    fit = res.fittedvalues
-    f = go.Figure([go.Scatter(x=y.index, y=y, name="Actual (log price)", line=dict(color=NAVY)),
-                   go.Scatter(x=fit.index, y=fit, name="ARDL fitted", line=dict(color=SKY, dash="dot"))])
-    f.update_layout(title="Actual vs fitted")
-    show(f, 360)
-
-
 def ardl_panel(d, yv, xs):
     import statsmodels.api as sm
     d = d.sort_values(["Bank", "FY"]).copy()
@@ -2279,6 +2329,18 @@ def ardl_panel(d, yv, xs):
 
 
 # ------------------------------ Portfolio optimisation ------------------------------
+def max_feasible_return(mu, maxw):
+    """Highest return reachable when no asset may exceed `maxw` (fill the best assets first)."""
+    left, tot = 1.0, 0.0
+    for m_ in sorted(mu, reverse=True):
+        w = min(maxw, left)
+        tot += w * m_
+        left -= w
+        if left <= 1e-12:
+            break
+    return tot
+
+
 def optimise(mu, cov, objective, maxw, rf, target=None, vol_cap=None):
     from scipy.optimize import minimize
     n = len(mu)
@@ -2352,7 +2414,7 @@ def optimiser_lab():
     fr = []
     wmin = optimise(mu, cov, "Min volatility", maxw, rf)
     lo = wmin @ mu if wmin is not None else mu.min()
-    for t in np.linspace(lo, mu.max() * 0.999, 25):
+    for t in np.linspace(lo, max_feasible_return(mu, maxw) - 1e-6, 25):
         wt = optimise(mu, cov, "Target return", maxw, rf, t)
         if wt is not None:
             fr.append((np.sqrt(wt @ cov @ wt), t))
@@ -2596,84 +2658,6 @@ def algo_lab():
 
 
 # ------------------------------ Bank Research page ------------------------------
-def page_bank_research():
-    banner("Bank Research (FA project)", "Our 4 banks - Bank of Baroda, Bank of India, Punjab National Bank and "
-           "UCO Bank: project data, machine-learning models and ARDL econometrics.")
-    if not need_libs():
-        return
-    with st.expander("Data source"):
-        st.file_uploader("Upload an updated FA_project_template.xlsx (optional)", type="xlsx", key="fa_upload")
-    raw, src = fa_data()
-    d = fa_features(raw)
-    st.caption(f"Data: {src} · {d.Bank.nunique()} banks · {len(d)} bank-years · "
-               f"{d['Fiscal Year'].min()} to {d['Fiscal Year'].max()}")
-    t1, t2, t3 = st.tabs(["Project data & trends", "ML on fundamentals", "ARDL model"])
-    with t1:
-        num = [c for c in d.columns if c not in ("Bank", "FY", "Fiscal Year") and d[c].notna().sum() >= 8]
-        c1, c2 = st.columns([1, 3])
-        metric = c1.selectbox("Metric", num, index=num.index("ROA (%)") if "ROA (%)" in num else 0)
-        banks = c1.multiselect("Banks", sorted(d.Bank.unique()), default=sorted(d.Bank.unique()))
-        dd = d[d.Bank.isin(banks)]
-        with c2:
-            order = d.sort_values("FY")["Fiscal Year"].unique().tolist()
-            show(px.line(dd.sort_values("FY"), x="Fiscal Year", y=metric, color="Bank", markers=True,
-                         category_orders={"Fiscal Year": order},
-                         color_discrete_sequence=[ROYAL, NEG, NAVY, "#C9A227"], title=metric), 400)
-        last = dd.sort_values("FY").groupby("Bank").tail(1).set_index("Bank")
-        key = ["Fiscal Year", "ROA (%)", "ROE (%)", "NIM (%)", "GNPA (%)", "NNPA (%)", "CRAR (%)", "Cost-to-Income (%)", "P/B (x)"]
-        st.markdown("**Latest year snapshot**")
-        st.dataframe(last[key].round(2), width="stretch")
-        st.markdown("**Live market check (Yahoo)**")
-        cols = st.columns(4)
-        for col, (b, t) in zip(cols, PROJECT_BANKS.items()):
-            q, i = quote(t), info(t)
-            col.metric(b, f"₹{q['last']:,.2f}" if q else "—", f"{q['chg']:+.2f}%" if q else None)
-            if i.get("priceToBook"):
-                col.caption(f"Live P/B {i['priceToBook']:.2f} · P/E {i.get('trailingPE', float('nan')):.1f}")
-        cm = d[["ROA (%)", "ROE (%)", "NIM (%)", "GNPA (%)", "NNPA (%)", "CRAR (%)", "Cost-to-Income (%)",
-                "P/B (x)", "Annual Stock Return (%)"]].corr().round(2)
-        show(go.Figure(go.Heatmap(z=cm.values, x=cm.columns, y=cm.index, colorscale="RdBu", zmid=0,
-                                  texttemplate="%{z:.2f}")).update_layout(title="How the fundamentals relate (all bank-years)"), 460)
-        issues = []
-        if "Equity Beta" in d and (d["Equity Beta"].abs() > 5).any():
-            bad = d[d["Equity Beta"].abs() > 5]
-            issues.append(f"Equity Beta looks wrong for {', '.join(sorted(bad.Bank.unique()))} "
-                          f"({len(bad)} values above 5, e.g. {bad['Equity Beta'].iloc[0]}). Bank betas are usually 0.5-2.")
-        miss = d.isna().mean().sort_values(ascending=False)
-        miss = miss[(miss > 0.3) & (~miss.index.isin(["Bank", "FY"]))]
-        if len(miss):
-            issues.append("Mostly missing: " + ", ".join(f"{k} ({v*100:.0f}%)" for k, v in miss.items()))
-        if d.groupby("Bank").FY.min().nunique() > 1:
-            issues.append("Year coverage differs by bank: " + ", ".join(f"{b} {g.FY.min()-1}-{g.FY.max()}" for b, g in d.groupby("Bank")))
-        if issues:
-            card("<b>Data quality notes</b><ul>" + "".join(f"<li><small>{i}</small></li>" for i in issues) + "</ul>")
-        with st.expander("Full data table"):
-            st.dataframe(d, hide_index=True, width="stretch")
-    with t2:
-        ml_fundamentals_lab(d)
-    with t3:
-        src_ = st.radio("ARDL data", ["Market data (Yahoo, weekly/monthly)", "Project fundamentals (annual panel)"], horizontal=True)
-        if src_.startswith("Market"):
-            c = st.columns(4)
-            b = c[0].selectbox("Stock (dependent)", list(PROJECT_BANKS) + ["Other symbol"])
-            sym = c[0].text_input("Yahoo symbol", "SBIN.NS") if b == "Other symbol" else PROJECT_BANKS[b]
-            regs = c[1].multiselect("Explained by", list(ARDL_REGRESSORS), default=["Nifty Bank", "USD/INR", "Brent crude"])
-            years = c[2].slider("Years", 2, 10, 5, key="ardl_years")
-            freq = c[2].radio("Frequency", ["Weekly", "Monthly"], horizontal=True)
-            maxlag = c[3].slider("Max lags", 1, 6, 4)
-            if regs:
-                with st.spinner("Estimating ARDL..."):
-                    ardl_market(sym, regs, years, freq, maxlag)
-        else:
-            num = [c for c in FA_FEATURES + ["Annual Stock Return (%)", "Net Profit (₹ Cr)"] if c in d]
-            c1, c2 = st.columns(2)
-            yv = c1.selectbox("Dependent variable", num, index=num.index("Annual Stock Return (%)"))
-            xs = c2.multiselect("Explanatory (max 3)", [x for x in num if x != yv], default=["ROA (%)", "GNPA (%)", "CRAR (%)"],
-                                max_selections=3)
-            if xs:
-                ardl_panel(d, yv, xs)
-
-
 # ------------------------------- Other pages --------------------------------
 def page_sectors():
     banner("Sector Analysis", "Live NSE sector indices from Yahoo Finance.")
@@ -2720,8 +2704,7 @@ def page_sectors():
 
 def page_trends():
     banner("Market Trends", "Theme momentum, trend scanner and indicators - all on live data.")
-    t1, t2, t3, t4, t5 = st.tabs(["Theme momentum", "Trend scanner (Nifty 50)", "Indicator deep-dive",
-                                  "🤖 ML prediction", "⚙️ Algo trading"])
+    t1, t2, t3 = st.tabs(["Theme momentum", "Trend scanner (Nifty 50)", "Indicator deep-dive"])
     with t1:
         c = closes(tuple(SECTOR_IDX.values()), "1y").rename(columns={v: k for k, v in SECTOR_IDX.items()})
         if c.empty:
@@ -2784,11 +2767,6 @@ def page_trends():
             f.add_scatter(x=c.index, y=macd, line=dict(color=NAVY), name="MACD", row=3, col=1)
             f.update_layout(title=f"{sym}: Bollinger bands, RSI(14), MACD, moving averages")
             show(f, 620)
-    with t4:
-        if need_libs():
-            ml_market_lab()
-    with t5:
-        algo_lab()
 
 
 NEWS_RULES = [
@@ -2903,137 +2881,6 @@ def page_global():
             show(f, 480)
 
 
-ALT = pd.DataFrame([
-    ["Gold ETF / Gold fund", 2, 5, 100, "SEBI", "LTCG 12.5% after 12 months", "Yes - 5-10%"],
-    ["Sovereign Gold Bond (secondary market)", 2, 3, 7000, "RBI", "Tax-free at maturity; no new issues", "Yes"],
-    ["Silver ETF", 3, 5, 100, "SEBI", "LTCG 12.5% after 12 months", "Small (≤3%)"],
-    ["REITs", 3, 4, 300, "SEBI", "Distribution break-up taxed differently", "Yes - income"],
-    ["InvITs", 3, 3, 100, "SEBI", "Similar to REITs", "Yes - income"],
-    ["G-Secs / T-Bills (RBI Retail Direct)", 1, 3, 10000, "RBI", "Interest taxed at slab", "Yes - core"],
-    ["RBI Floating Rate Savings Bonds", 1, 1, 1000, "RBI", "Taxable; 7-year lock-in", "Yes - income"],
-    ["Corporate bonds (AAA)", 2, 2, 10000, "SEBI", "Taxed at slab", "AAA only"],
-    ["International ETFs", 3, 4, 500, "SEBI/RBI", "Taxed as non-equity fund", "≤10% of equity"],
-    ["P2P lending", 5, 1, 10000, "RBI", "Taxed at slab; defaults common", "No"],
-    ["Crypto assets", 5, 4, 100, "Not a regulated security", "30% + 1% TDS", "No"],
-], columns=["Instrument", "Risk (1-5)", "Liquidity (1-5)", "Min ticket ₹", "Regulator", "Tax note", "Conservative fit"])
-
-
-def page_alts():
-    banner("Alternative Investments", "Listed alternatives with live prices, plus a comparison guide.")
-    c = closes(tuple(LISTED_ALTS), "1y")
-    rows = []
-    for s_, n_ in LISTED_ALTS.items():
-        q = quote(s_)
-        x = c[s_].dropna() if s_ in c else pd.Series(dtype=float)
-        rows.append(dict(Symbol=s_, Instrument=n_, **{"Live price ₹": q["last"] if q else np.nan,
-                         "Day %": q["chg"] if q else np.nan,
-                         "1Y return %": (x.iloc[-1] / x.iloc[0] - 1) * 100 if len(x) > 2 else np.nan,
-                         "Volatility %": x.pct_change().std() * np.sqrt(252) * 100 if len(x) > 2 else np.nan}))
-    live = pd.DataFrame(rows).round(2)
-    st.dataframe(live, hide_index=True, width="stretch")
-    ok = live.dropna(subset=["1Y return %", "Volatility %"])
-    if len(ok):
-        f = px.scatter(ok, x="Volatility %", y="1Y return %", text="Instrument", title="Live risk vs return (1 year)")
-        f.update_traces(marker=dict(size=14, color=ROYAL), textposition="top center")
-        show(f, 420)
-    st.caption("You can buy any of these on the Trading Desk with virtual money.")
-    st.subheader("Comparison guide")
-    st.dataframe(ALT, hide_index=True, width="stretch")
-    card("<b>Conservative rule:</b> keep alternatives at 5-15% of the portfolio. Prefer regulated, listed, liquid "
-         "options (gold ETFs, REITs, InvITs, G-Secs). Avoid 'fixed high return' platforms.")
-
-
-def fv_sip_unit(years, r, step):
-    rm, total, amt = (1 + r) ** (1 / 12) - 1, 0.0, 1.0
-    for y in range(years):
-        for mth in range(12):
-            total += amt * (1 + rm) ** ((years - y) * 12 - mth)
-        amt *= 1 + step
-    return total
-
-
-def page_retirement():
-    banner("Retirement Planner", "Corpus needed, SIP to build it, and a fixed-income plan. Small-savings rates "
-           "are Oct-Dec 2026 defaults (editable) - they are not on Yahoo.")
-    c = st.columns(4)
-    age = c[0].number_input("Current age", 18, 70, 35)
-    ret_age = c[1].number_input("Retirement age", age + 1, 75, max(age + 1, 60))
-    life = c[2].number_input("Plan till age", ret_age + 1, 100, 85)
-    exp = c[3].number_input("Monthly expenses today (₹)", 5000, 10_00_000, 50_000, step=5000)
-    c = st.columns(5)
-    infl = c[0].slider("Inflation %", 3.0, 9.0, 6.0, 0.5) / 100
-    pre = c[1].slider("Return before retirement %", 6.0, 13.0, 10.0, 0.5) / 100
-    post = c[2].slider("Return after retirement %", 5.0, 10.0, 7.5, 0.5) / 100
-    saved = c[3].number_input("Existing savings (₹)", 0, 50_00_00_000, 5_00_000, step=50_000)
-    step = c[4].slider("SIP step-up %/yr", 0, 15, 5) / 100
-    buf = st.slider("Safety buffer %", 0, 40, 20) / 100
-    yrs, n = ret_age - age, life - ret_age
-    e = exp * 12 * (1 + infl) ** yrs
-    pv = e * n if abs(post - infl) < 1e-9 else e * (1 - ((1 + infl) / (1 + post)) ** n) / (post - infl) * (1 + post)
-    corpus = pv * (1 + buf)
-    fvs = saved * (1 + pre) ** yrs
-    sip = max(0, corpus - fvs) / fv_sip_unit(yrs, pre, step)
-    m = st.columns(4)
-    m[0].metric("Monthly expense at retirement", short_inr(e / 12))
-    m[1].metric("Corpus needed", short_inr(corpus))
-    m[2].metric("Savings will grow to", short_inr(fvs))
-    m[3].metric("Starting SIP needed", short_inr(sip))
-    st.subheader("Fixed-income plan")
-    R = dict(SCSS=8.2, POMIS=7.4, FRSB=8.05, FD=7.0, ANN=6.8, SWP=7.0, REIT=6.5, GROW=10.0)
-    with st.expander("Edit rates"):
-        rc = st.columns(4)
-        for k_, key in enumerate(list(R)):
-            R[key] = rc[k_ % 4].number_input(f"{key} %", 0.0, 15.0, R[key], 0.05)
-    joint = st.checkbox("Spouse also eligible (doubles SCSS cap; POMIS joint)", value=True)
-    caps = {"SCSS": 30_00_000 * (2 if joint else 1), "POMIS": 15_00_000 if joint else 9_00_000}
-    use = st.number_input("Corpus to deploy (₹)", 0, 100_00_00_000, int(round(corpus, -5)), step=1_00_000)
-    names = [("SCSS", "SCSS"), ("POMIS", "POMIS"), ("FRSB", "RBI FRSB"), ("FD", "Bank FD"), ("ANN", "Annuity"),
-             ("SWP", "Debt SWP"), ("REIT", "REIT/InvIT"), ("GROW", "Growth bucket")]
-    dflt = [20, 5, 15, 10, 10, 20, 5, 15]
-    cols = st.columns(8)
-    split = {k: cols[i].number_input(l, 0, 100, dflt[i], key=f"sp{k}") for i, (k, l) in enumerate(names)}
-    if sum(split.values()) != 100:
-        st.warning(f"Split adds to {sum(split.values())}%. Make it 100%.")
-    rows, extra = [], 0.0
-    for k, l in names:
-        a = use * split[k] / 100
-        if k in caps and a > caps[k]:
-            extra += a - caps[k]
-            a = caps[k]
-        rows.append([l, a, R[k]])
-    rows[3][1] += extra
-    if extra:
-        st.info(f"{short_inr(extra)} above SCSS/POMIS limits moved to Bank FD.")
-    inc = pd.DataFrame(rows, columns=["Source", "Amount", "Rate %"])
-    inc["Monthly income"] = np.where(inc.Source == "Growth bucket", 0, inc.Amount * inc["Rate %"] / 1200)
-    got, need = inc["Monthly income"].sum(), e / 12
-    c1, c2 = st.columns([3, 2])
-    with c1:
-        f = go.Figure(go.Bar(x=inc.Source, y=inc["Monthly income"], marker_color=BLUES[:8],
-                             text=[short_inr(v) for v in inc["Monthly income"]], textposition="outside"))
-        f.update_layout(title="Monthly income by source (year 1)")
-        show(f, 380)
-    with c2:
-        st.metric("Fixed monthly income", short_inr(got))
-        st.metric("Monthly need", short_inr(need))
-        st.metric("Surplus / gap", short_inr(got - need))
-    wr = (inc.Amount * inc["Rate %"] / 100).sum() / max(inc.Amount.sum(), 1)
-    bal, w, xs, ys = float(use), e, [], []
-    for y in range(n + 1):
-        xs.append(ret_age + y)
-        ys.append(max(bal, 0))
-        bal = (bal - w) * (1 + wr)
-        w *= 1 + infl
-    f = go.Figure(go.Scatter(x=xs, y=ys, fill="tozeroy", line=dict(color=ROYAL)))
-    f.update_layout(title=f"Corpus balance (blended return {wr*100:.2f}%)", xaxis_title="Age")
-    show(f, 340)
-    end = next((xs[i] for i, b in enumerate(ys) if b <= 0), None)
-    if end:
-        st.error(f"Money runs out around age {end}.")
-    else:
-        st.success(f"Money lasts beyond age {life}.")
-
-
 def page_risk():
     banner("Risk Map", f"Risk register, live portfolio health checks and stress tests. Profile: {profile()}.")
     t1, t2, t3 = st.tabs(["Risk register", "Portfolio health (live)", "Stress tests"])
@@ -3062,7 +2909,7 @@ def page_risk():
     with t2:
         hdf = holdings_table()
         if hdf.empty:
-            st.info("Buy something on the Trading Desk or Portfolio Advisor first.")
+            st.info("Buy something in Explore → Trade, or invest a plan from Portfolio → Plan & profile.")
         else:
             total = hdf["Value ₹"].sum() + ss.acct["cash"]
             w = hdf.set_index("Symbol")["Value ₹"] / total
@@ -3103,28 +2950,1191 @@ def page_risk():
         st.caption("Approximate peak-to-trough moves in INR terms. Illustrative.")
 
 
+# ============================================================================
+# INVESTSIM SCREENS: Home, Explore, Portfolio, Compete, Coach, Bank Lab, About
+# ============================================================================
+
+# ------------------------------ portfolio history & metrics ------------------------------
+def _period_for_days(days):
+    for p, d in (("1mo", 30), ("3mo", 90), ("6mo", 180), ("1y", 365), ("2y", 730), ("5y", 1826), ("10y", 3652)):
+        if days + 10 <= d:
+            return p
+    return "max"
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _equity_curve(txns_json, start_cash):
+    """Rebuild the daily value of a portfolio from its transactions and daily closing prices."""
+    tx = pd.DataFrame(json.loads(txns_json))
+    if tx.empty:
+        return pd.DataFrame()
+    tx["date"] = pd.to_datetime(tx["time"]).dt.normalize()
+    today = pd.Timestamp.today().normalize()
+    start = tx.date.min()
+    idx = pd.bdate_range(start, today)
+    if len(idx) == 0:
+        idx = pd.DatetimeIndex([start])
+    syms = tuple(sorted(tx.symbol.unique()))
+    px_ = closes(syms, _period_for_days((today - start).days))
+    if not px_.empty:
+        px_ = px_.reindex(px_.index.union(idx)).ffill().reindex(idx)
+    sign = np.where(tx.side == "BUY", 1, -1)
+    q = (tx.assign(sq=tx.qty * sign).pivot_table(index="date", columns="symbol", values="sq", aggfunc="sum")
+         .reindex(idx).fillna(0).cumsum())
+    flow = np.where(tx.side == "BUY", -(tx.value_inr + tx.charges), tx.value_inr - tx.charges)
+    cash = start_cash + pd.Series(flow, index=tx.date).groupby(level=0).sum().reindex(idx).fillna(0).cumsum()
+    val = cash.copy()
+    for s in q.columns:
+        cur = tx.loc[tx.symbol == s, "currency"].iloc[0] if "currency" in tx else "INR"
+        rate = fx_inr(cur)
+        if not px_.empty and s in px_ and px_[s].notna().any():
+            p = px_[s].bfill()
+        else:                                            # no price history: use trade prices
+            p = tx[tx.symbol == s].groupby("date").price.last().reindex(idx).ffill().bfill()
+        val = val + q[s] * p * (rate if np.isfinite(rate) else 1)
+    return pd.DataFrame({"value": val, "cash": cash})
+
+
+def equity_curve(acct):
+    if not acct.get("txns"):
+        return pd.DataFrame()
+    return _equity_curve(json.dumps(acct["txns"], default=str), float(acct["start"]))
+
+
+def perf_metrics(curve, start_cash):
+    out = {"days": 0}
+    if curve.empty:
+        return out
+    v = curve["value"]
+    r = v.pct_change().dropna()
+    out["days"] = len(v)
+    out["total_return"] = (v.iloc[-1] / start_cash - 1) * 100
+    yrs = max((v.index[-1] - v.index[0]).days / 365.25, 1 / 365)
+    out["cagr"] = ((v.iloc[-1] / start_cash) ** (1 / yrs) - 1) * 100 if yrs >= 0.25 else np.nan
+    out["vol"] = r.std() * np.sqrt(252) * 100 if len(r) > 5 else np.nan
+    out["sharpe"] = ((r.mean() * 252 - RF_RATE / 100) / (r.std() * np.sqrt(252))) if len(r) >= 20 and r.std() > 0 else np.nan
+    out["max_dd"] = ((v / v.cummax()) - 1).min() * 100
+    out["cash_share"] = (curve["cash"] / v).mean() * 100
+    n = closes(("^NSEI",), _period_for_days((v.index[-1] - v.index[0]).days))
+    if not n.empty and "^NSEI" in n:
+        nn = n["^NSEI"].reindex(n.index.union(v.index)).ffill().reindex(v.index).bfill()
+        out["nifty_return"] = (nn.iloc[-1] / nn.iloc[0] - 1) * 100
+        nr = nn.pct_change().dropna()
+        if len(r) >= 20 and nr.var() > 0:
+            al = pd.concat([r, nr], axis=1).dropna()
+            out["beta"] = np.cov(al.iloc[:, 0], al.iloc[:, 1])[0, 1] / al.iloc[:, 1].var()
+        out["nifty_curve"] = nn / nn.iloc[0] * start_cash
+    return out
+
+
+# ------------------------------ HOME ------------------------------
+def page_home():
+    if not ss.get("splash_done"):
+        st.markdown(splash_html(), unsafe_allow_html=True)
+        ss.splash_done = True
+    c1, c2 = st.columns([1, 2], vertical_alignment="center")
+    with c1:
+        st.markdown(f'<div style="text-align:center">{logo_svg("loop", 250, "home")}</div>', unsafe_allow_html=True)
+    with c2:
+        st.markdown('<div class="is-hero"><h1>Learn. Invest. Compete. Improve.</h1>'
+                    '<p>Invest virtual money in real listed companies at real market prices. Build portfolios, '
+                    'compete with friends and classmates, and see exactly why your decisions worked or did not - '
+                    'without risking a rupee.</p></div>', unsafe_allow_html=True)
+        A = ss.acct
+        curve = equity_curve(A)
+        hdf = holdings_table()
+        total = A["cash"] + (float(hdf["Value ₹"].sum()) if len(hdf) else 0)
+        m = perf_metrics(curve, A["start"])
+        k = st.columns(3)
+        k[0].metric(f"{ss.user['active']}", short_inr(total), f"{(total/A['start']-1)*100:+.2f}% since start")
+        k[1].metric("Nifty 50, same period", f"{m['nifty_return']:+.2f}%" if "nifty_return" in m else "—")
+        done, total_ch, pts = challenge_summary(A, curve, m)
+        k[2].metric("Challenges", f"{done}/{total_ch}", f"{pts} points · {level_of(pts)}", delta_color="off")
+    st.markdown("#### Market today")
+    market_strip()
+    st.markdown("#### Where to go")
+    tiles = [("🔎 Explore", "Search any company, read its ratios and news, and place virtual trades."),
+             ("💼 Portfolio", "Holdings, performance, risk profile, optimisation and sector baskets."),
+             ("🏆 Compete", "Risk-adjusted leaderboards with friends or your college, plus challenges."),
+             ("🧠 Coach", "Why your portfolio moved, your investor personality and what-if scenarios."),
+             ("🏦 Bank Lab", "Portfolio optimisation, ARDL and algorithmic trading for any banks and periods."),
+             ("ℹ️ About", "Team, data sources and methods.")]
+    cols = st.columns(3)
+    for i, (p, d) in enumerate(tiles):
+        with cols[i % 3]:
+            st.markdown(f'<div class="is-card is-tile"><b>{p}</b><br><small>{d}</small></div>', unsafe_allow_html=True)
+            st.button(f"Open {p.split(' ', 1)[1]}", key=f"go_{i}", on_click=go_to, args=(p,), width="stretch")
+    st.markdown("#### Our team")
+    cols = st.columns(3)
+    for i, m_ in enumerate(TEAM):
+        cols[i % 3].markdown(f'<div class="is-member">{m_}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="is-member">{FACULTY[0]}</div>', unsafe_allow_html=True)
+
+
+# ------------------------------ EXPLORE ------------------------------
+def page_explore():
+    banner("Explore", "Find companies, study them, and trade with virtual money.")
+    t1, t2, t3 = st.tabs(["Trade", "Markets", "Strategy lab"])
+    with t1:
+        page_trading()
+    with t2:
+        view = st.radio("View", ["Sectors", "Trends & indicators", "World markets & news"], horizontal=True,
+                        label_visibility="collapsed")
+        if view == "Sectors":
+            page_sectors()
+        elif view.startswith("Trends"):
+            page_trends()
+        else:
+            page_global()
+    with t3:
+        view = st.radio("Tool", ["Algorithmic trading backtest", "ML price-direction models"], horizontal=True,
+                        label_visibility="collapsed")
+        if view.startswith("Algo"):
+            algo_lab()
+        elif need_libs():
+            ml_market_lab()
+
+
+# ------------------------------ PORTFOLIO ------------------------------
+def holdings_panel():
+    A = ss.acct
+    hdf = holdings_table()
+    pv = float(hdf["Value ₹"].sum()) if len(hdf) else 0.0
+    invested = float((hdf["Avg cost ₹"] * hdf["Qty"]).sum()) if len(hdf) else 0.0
+    total = A["cash"] + pv
+    m = st.columns(5)
+    m[0].metric("Total value", short_inr(total), f"{(total/A['start']-1)*100:+.2f}% since start")
+    m[1].metric("Cash", short_inr(A["cash"]))
+    m[2].metric("Holdings", short_inr(pv))
+    m[3].metric("Unrealised P&L", short_inr(pv - invested))
+    m[4].metric("Realised P&L", short_inr(A["realized"]))
+    if len(hdf):
+        c1, c2 = st.columns([2, 1])
+        c1.dataframe(hdf, hide_index=True, width="stretch")
+        sec = hdf.groupby("Sector")["Value ₹"].sum().reset_index()
+        sec.loc[len(sec)] = ["Cash", A["cash"]]
+        with c2:
+            show(px.pie(sec, names="Sector", values="Value ₹", hole=0.55, title="Allocation incl. cash"), 330)
+        c1, c2 = st.columns([2, 1])
+        sell_sym = c1.selectbox("Quick sell all of", hdf.Symbol)
+        if c2.button("Sell entire position", width="stretch"):
+            qq = quote(sell_sym)
+            ok, msg = execute(sell_sym, "SELL", int(A["holdings"][sell_sym]["qty"]), qq["last"], qq["currency"])
+            (st.success if ok else st.error)(msg)
+            st.rerun()
+    else:
+        st.info("No holdings yet. Go to Explore → Trade, or invest a full plan from the 'Plan & profile' tab.")
+    if A["orders"]:
+        st.markdown("**Open limit orders**")
+        st.dataframe(pd.DataFrame(A["orders"]), hide_index=True, width="stretch")
+        if st.button("Cancel all open orders"):
+            A["orders"] = []
+            save_account()
+            st.rerun()
+    if A["txns"]:
+        with st.expander("Transaction history"):
+            st.dataframe(pd.DataFrame(A["txns"][::-1]), hide_index=True, width="stretch")
+    with st.expander("Reset this portfolio"):
+        cap = st.number_input("Starting virtual capital (₹)", 10_000, 10_00_00_000, 10_00_000, step=50_000)
+        if st.button("Reset portfolio"):
+            prof_ = ss.acct.get("profile")
+            ss.acct = new_account(cap)
+            ss.acct["profile"] = prof_
+            ss.user["portfolios"][ss.user["active"]] = ss.acct
+            save_account()
+            st.rerun()
+
+
+def performance_panel():
+    A = ss.acct
+    curve = equity_curve(A)
+    if curve.empty:
+        st.info("Make your first trade to start tracking performance.")
+        return
+    m = perf_metrics(curve, A["start"])
+    k = st.columns(4)
+    k[0].metric("Total return", f"{m['total_return']:+.2f}%",
+                f"Nifty {m['nifty_return']:+.2f}%" if "nifty_return" in m else None, delta_color="off")
+    k[1].metric("CAGR (annualised)", f"{m['cagr']:.1f}%" if pd.notna(m.get("cagr")) else "after 3 months",
+                help="Annualised return - shown once the portfolio is at least 3 months old")
+    k[2].metric("Volatility (std. dev.)", f"{m['vol']:.1f}%" if pd.notna(m.get("vol")) else "—")
+    k[3].metric("Sharpe ratio", f"{m['sharpe']:.2f}" if pd.notna(m.get("sharpe")) else "after 20 days",
+                help=f"Return above the {RF_RATE}% risk-free rate per unit of risk")
+    k = st.columns(4)
+    k[0].metric("Maximum drawdown", f"{m['max_dd']:.1f}%", help="Largest fall from a peak")
+    k[1].metric("Beta vs Nifty", f"{m['beta']:.2f}" if pd.notna(m.get("beta", np.nan)) else "after 20 days")
+    k[2].metric("Average cash held", f"{m['cash_share']:.0f}%")
+    k[3].metric("Days tracked", m["days"])
+    f = go.Figure([go.Scatter(x=curve.index, y=curve["value"], name="Your portfolio", line=dict(color=ROYAL, width=2.5))])
+    if "nifty_curve" in m:
+        f.add_scatter(x=m["nifty_curve"].index, y=m["nifty_curve"], name="Same money in Nifty 50",
+                      line=dict(color=NAVY, dash="dash"))
+    f.update_layout(title="Portfolio value vs Nifty 50", yaxis_title="₹")
+    show(f, 380)
+    st.caption("Values use daily closing prices (live price for today). Metrics need some history: "
+               "Sharpe and beta after 20 trading days, CAGR after 3 months.")
+
+
+def page_portfolio():
+    banner(f"Portfolio · {ss.user['active']}", f"Risk profile: {profile()}. Switch or create portfolios in the sidebar.")
+    t = st.tabs(["Holdings", "Performance", "Plan & profile", "Build by sector", "Risk check"])
+    with t[0]:
+        holdings_panel()
+    with t[1]:
+        performance_panel()
+    with t[2]:
+        page_advisor_full()
+    with t[3]:
+        page_sector_builder()
+    with t[4]:
+        page_risk()
+
+
+# ------------------------------ COMPETE ------------------------------
+CHALLENGES = [
+    ("first", "First trade", "Buy any stock.", 10),
+    ("diverse", "Beginner investor", "Hold 5 or more stocks across at least 3 sectors.", 20),
+    ("sectors", "Sector expert", "Hold stocks in 4 or more sectors.", 20),
+    ("risk", "Risk manager", "Keep yearly volatility below 15% (after 20 days).", 30),
+    ("long", "Long-term investor", "Hold one stock for 30 days or more.", 30),
+    ("value", "Value investor", "Hold 3 stocks with P/E below 20 and P/B below 3.", 30),
+    ("stops", "Disciplined trader", "Every stock you hold has a stop-loss.", 15),
+    ("beat", "Beat the Nifty", "Beat the Nifty 50 since your first trade (after 30 days).", 50),
+    ("lab", "Researcher", "Run an analysis in Bank Lab.", 10),
+]
+LEVELS = [(0, "Beginner"), (50, "Learner"), (100, "Investor"), (170, "Analyst"), (215, "Pro")]
+
+
+def level_of(pts):
+    return [n for p, n in LEVELS if pts >= p][-1]
+
+
+def check_challenges(A, curve, m):
+    h = A["holdings"]
+    secs = {v.get("sector", "Other") for v in h.values()}
+    first_buy = {}
+    for t in A["txns"]:
+        if t["side"] == "BUY":
+            first_buy.setdefault(t["symbol"], t["time"])
+    held_days = max([(pd.Timestamp.today() - pd.Timestamp(first_buy[s])).days for s in h if s in first_buy] or [0])
+    value_n = 0
+    if len(h) >= 3:
+        for s in list(h)[:15]:
+            i = info(s)
+            if 0 < (i.get("trailingPE") or 99) < 20 and 0 < (i.get("priceToBook") or 99) < 3:
+                value_n += 1
+    res = {
+        "first": (bool(A["txns"]), f"{len(A['txns'])} trades"),
+        "diverse": (len(h) >= 5 and len(secs) >= 3, f"{len(h)} stocks, {len(secs)} sectors"),
+        "sectors": (len(secs) >= 4, f"{len(secs)} sectors"),
+        "risk": (m.get("days", 0) >= 20 and pd.notna(m.get("vol")) and m["vol"] < 15,
+                 f"volatility {m['vol']:.1f}%" if pd.notna(m.get("vol", np.nan)) else "needs history"),
+        "long": (held_days >= 30, f"longest hold {held_days} days"),
+        "value": (value_n >= 3, f"{value_n} value stocks"),
+        "stops": (bool(h) and all(v.get("sl") for v in h.values()),
+                  f"{sum(1 for v in h.values() if v.get('sl'))}/{len(h)} with stop-loss"),
+        "beat": (m.get("days", 0) >= 21 and "nifty_return" in m and m["total_return"] > m["nifty_return"],
+                 f"you {m.get('total_return', 0):+.1f}% vs Nifty {m.get('nifty_return', 0):+.1f}%" if "nifty_return" in m else "needs history"),
+        "lab": (bool(A.get("flags", {}).get("bank_lab")), "Bank Lab used" if A.get("flags", {}).get("bank_lab") else "not yet"),
+    }
+    return res
+
+
+def challenge_summary(A, curve, m):
+    res = check_challenges(A, curve, m)
+    done = [c for c in CHALLENGES if res[c[0]][0]]
+    return len(done), len(CHALLENGES), sum(c[3] for c in done)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def leaderboard_rows():
+    rows = []
+    if not DATA_DIR.exists():
+        return pd.DataFrame()
+    for f in DATA_DIR.glob("*.json"):
+        try:
+            u = json.loads(f.read_text())
+        except Exception:
+            continue
+        for pname, a in u.get("portfolios", {}).items():
+            if not a.get("txns"):
+                continue
+            curve = equity_curve(a)
+            m = perf_metrics(curve, a["start"])
+            rows.append({"Investor": u.get("display") or f.stem, "Group": u.get("group", "") or "—",
+                         "Portfolio": pname, "Return %": round(m.get("total_return", np.nan), 2),
+                         "Nifty same period %": round(m.get("nifty_return", np.nan), 2),
+                         "Sharpe": round(m.get("sharpe", np.nan), 2), "Max drawdown %": round(m.get("max_dd", np.nan), 2),
+                         "Days": m.get("days", 0)})
+    return pd.DataFrame(rows)
+
+
+def page_compete():
+    banner("Compete", "Leaderboards reward skill, not luck: ranks use risk-adjusted returns (Sharpe ratio).")
+    with st.expander("Your competition settings", expanded=not ss.user.get("group")):
+        c1, c2 = st.columns(2)
+        disp = c1.text_input("Display name on leaderboards", value=ss.user.get("display") or ss.acct_name)
+        grp = c2.text_input("Group or college code (share it with friends)", value=ss.user.get("group", ""),
+                            placeholder="e.g. FA-2026-SECTION-A")
+        if st.button("Save settings"):
+            ss.user["display"], ss.user["group"] = disp.strip(), grp.strip().upper()
+            save_account()
+            leaderboard_rows.clear()
+            st.success("Saved.")
+    t1, t2 = st.tabs(["Leaderboard", "Challenges"])
+    with t1:
+        lb = leaderboard_rows()
+        if lb.empty:
+            st.info("No ranked portfolios yet. Make a trade to join the leaderboard.")
+        else:
+            scope = st.radio("Show", ["Everyone", "My group only"], horizontal=True)
+            if scope.startswith("My") and ss.user.get("group"):
+                lb = lb[lb.Group == ss.user["group"]]
+            ranked = lb[lb.Days >= 20].sort_values(["Sharpe", "Return %"], ascending=False)
+            warm = lb[lb.Days < 20].sort_values("Return %", ascending=False)
+            if len(ranked):
+                ranked.insert(0, "Rank", range(1, len(ranked) + 1))
+                st.markdown("**Ranked by Sharpe ratio** (return per unit of risk)")
+                st.dataframe(ranked, hide_index=True, width="stretch")
+            if len(warm):
+                st.markdown("**Warming up** - ranked once a portfolio has 20 trading days of history")
+                st.dataframe(warm, hide_index=True, width="stretch")
+            st.caption("Why Sharpe and not plain return? Two portfolios can both make 15%. The one with smaller "
+                       "swings showed more skill and less luck, so it ranks higher. No cash prizes are offered.")
+    with t2:
+        curve = equity_curve(ss.acct)
+        m = perf_metrics(curve, ss.acct["start"])
+        res = check_challenges(ss.acct, curve, m)
+        done, tot, pts = challenge_summary(ss.acct, curve, m)
+        k = st.columns(3)
+        k[0].metric("Completed", f"{done}/{tot}")
+        k[1].metric("Points", pts)
+        k[2].metric("Level", level_of(pts))
+        cols = st.columns(3)
+        for i, (cid, name, desc, p) in enumerate(CHALLENGES):
+            ok, prog = res[cid]
+            badge = "🏅" if ok else "⬜"
+            cols[i % 3].markdown(f'<div class="is-card is-tile{" is-done" if ok else ""}"><b>{badge} {name}</b> · {p} pts'
+                                 f'<br><small>{desc}</small><br><small><i>{prog}</i></small></div>', unsafe_allow_html=True)
+
+
+# ------------------------------ COACH ------------------------------
+SECTOR_TO_IDX = {"Banking": "Bank", "Financials": "Financial Services", "Financial Services": "Financial Services",
+                 "IT": "IT", "Technology": "IT", "FMCG": "FMCG", "Consumer Defensive": "FMCG", "Auto": "Auto",
+                 "Consumer Cyclical": "Auto", "Pharma & Health": "Pharma", "Healthcare": "Pharma", "Energy": "Energy",
+                 "Power": "Energy", "Utilities": "Energy", "Metals": "Metal", "Basic Materials": "Metal",
+                 "Infra & Capital Goods": "Infra", "Industrials": "Infra", "Materials": "Infra", "Real Estate": "Realty",
+                 "PSU Bank": "PSU Bank"}
+SCENARIOS = {"Oil shock: Brent crude +25%": {"Brent crude": 25},
+             "Rupee slide: USD/INR +4%": {"USD/INR": 4},
+             "US sell-off: S&P 500 −10%, VIX +60%": {"S&P 500": -10, "US VIX": 60},
+             "US rates jump: 10-year yield +50 bps": {"US 10Y yield": 50},
+             "China slowdown: Shanghai −10%": {"Shanghai": -10},
+             "Calm global rally: S&P 500 +6%, VIX −25%": {"S&P 500": 6, "US VIX": -25}}
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def factor_betas():
+    """Weekly sensitivity of each NSE sector index to global factors, estimated on 2 years of data."""
+    g = closes(tuple(FACTORS.values()), "2y").rename(columns={v: k for k, v in FACTORS.items()})
+    s = closes(tuple(SECTOR_IDX.values()) + ("^NSEI",), "2y").rename(
+        columns={**{v: k for k, v in SECTOR_IDX.items()}, "^NSEI": "Nifty 50"})
+    if g.empty or s.empty or any(f not in g for f in FACTORS):
+        return pd.DataFrame()
+    wg = g[list(FACTORS)].resample("W-FRI").last()
+    fx = wg.pct_change() * 100
+    fx["US 10Y yield"] = wg["US 10Y yield"].diff() * 100
+    ws = s.resample("W-FRI").last().pct_change() * 100
+    df = pd.concat([ws, fx], axis=1).dropna()
+    X = np.column_stack([np.ones(len(df)), df[list(FACTORS)].values])
+    B = {c: np.linalg.lstsq(X, df[c].values, rcond=None)[0][1:] for c in ws.columns}
+    return pd.DataFrame(B, index=list(FACTORS)).T
+
+
+def fifo_holding_days(txns):
+    lots, held = {}, []
+    for t in txns:
+        d = pd.Timestamp(t["time"])
+        if t["side"] == "BUY":
+            lots.setdefault(t["symbol"], []).append([d, t["qty"]])
+        else:
+            q = t["qty"]
+            for lot in lots.get(t["symbol"], []):
+                if q <= 0:
+                    break
+                take = min(q, lot[1])
+                if take > 0:
+                    held.append(((d - lot[0]).days, take))
+                    lot[1] -= take
+                    q -= take
+    now = pd.Timestamp.today()
+    for s, ls in lots.items():
+        for d, q in ls:
+            if q > 0:
+                held.append(((now - d).days, q))
+    if not held:
+        return 0.0
+    return float(np.average([h for h, _ in held], weights=[q for _, q in held]))
+
+
+def coach_why(A, hdf, curve, m):
+    if curve.empty:
+        st.info("Make some trades first - the coach explains what happened in your portfolio.")
+        return
+    rows = {}
+    for t in A["txns"]:
+        if t["side"] == "SELL":
+            rows[t["symbol"]] = rows.get(t["symbol"], 0) + t["realized_pnl"]
+    for _, r in hdf.iterrows():
+        rows[r.Symbol] = rows.get(r.Symbol, 0) + r["P&L ₹"]
+    sec_of = {**{t["symbol"]: sector_of(t["symbol"]) for t in A["txns"]}}
+    con = pd.DataFrame([{"Symbol": s, "Sector": sec_of.get(s, "Other"), "P&L ₹": round(v),
+                         "Contribution %": round(v / A["start"] * 100, 2)} for s, v in rows.items()])
+    costs = sum(t["charges"] for t in A["txns"])
+    sec = con.groupby("Sector")["Contribution %"].sum().sort_values()
+    c1, c2 = st.columns([3, 2])
+    with c1:
+        f = go.Figure(go.Bar(x=sec.values, y=sec.index, orientation="h",
+                             marker_color=[NEG if v < 0 else ROYAL for v in sec.values]))
+        f.update_layout(title="What moved your portfolio (contribution by sector, % of starting money)")
+        show(f, 340)
+    with c2:
+        st.dataframe(con.sort_values("Contribution %"), hide_index=True, width="stretch")
+    best, worst = con.loc[con["Contribution %"].idxmax()], con.loc[con["Contribution %"].idxmin()]
+    lines = [f"Your portfolio returned <b>{m['total_return']:+.2f}%</b>"
+             + (f", while the same money in the Nifty 50 would have returned <b>{m['nifty_return']:+.2f}%</b>." if "nifty_return" in m else ".")]
+    if best["Contribution %"] > 0:
+        lines.append(f"The biggest lift came from <b>{best.Symbol}</b> ({best.Sector}): {best['Contribution %']:+.2f}% of your money.")
+    if worst["Contribution %"] < 0:
+        lines.append(f"The biggest drag was <b>{worst.Symbol}</b> ({worst.Sector}): {worst['Contribution %']:+.2f}%.")
+    if len(sec) and abs(sec.iloc[0]) > 0 and sec.iloc[0] < 0:
+        share = (hdf.loc[hdf.Sector == sec.index[0], "Value ₹"].sum() / max(hdf["Value ₹"].sum(), 1) * 100) if len(hdf) else 0
+        lines.append(f"<b>{sec.index[0]}</b> was the weakest sector for you; it is {share:.0f}% of your current holdings.")
+    if m.get("cash_share", 0) > 30 and "nifty_return" in m:
+        lines.append(f"On average {m['cash_share']:.0f}% of your money sat in cash, which earns nothing here - "
+                     f"{'this held you back while the market rose' if m['nifty_return'] > 0 else 'this cushioned you while the market fell'}.")
+    lines.append(f"Trading costs so far: {inr(costs)} ({costs / A['start'] * 100:.2f}% of your starting money).")
+    card("<b>What happened</b><br>" + "<br>".join("• " + l for l in lines))
+
+
+def coach_personality(A, hdf):
+    tx = A["txns"]
+    if len(tx) < 3:
+        st.info("Make at least 3 trades so the coach can read your investing style.")
+        return
+    first = pd.Timestamp(tx[0]["time"])
+    weeks = max((pd.Timestamp.today() - first).days / 7, 1)
+    tpw = len(tx) / weeks
+    hold = fifo_holding_days(tx)
+    buys = [t for t in tx if t["side"] == "BUY"]
+    syms = tuple(sorted({t["symbol"] for t in buys}))
+    px_ = closes(syms, _period_for_days((pd.Timestamp.today() - first).days + 40))
+    mom = 0
+    for t in buys:
+        s = t["symbol"]
+        if not px_.empty and s in px_:
+            ser = px_[s].dropna()
+            d = pd.Timestamp(t["time"]).normalize()
+            past = ser[ser.index <= d - pd.Timedelta(days=28)]
+            now_ = ser[ser.index <= d]
+            if len(past) and len(now_) and now_.iloc[-1] / past.iloc[-1] - 1 > 0.08:
+                mom += 1
+    mom_share = mom / max(len(buys), 1)
+    pes, pbs, betas, growth = [], [], [], []
+    for s in list(A["holdings"])[:15]:
+        i = info(s)
+        if i.get("trailingPE"):
+            pes.append(i["trailingPE"])
+        if i.get("priceToBook"):
+            pbs.append(i["priceToBook"])
+        if i.get("beta") is not None:
+            betas.append(i["beta"])
+        if i.get("earningsGrowth") is not None:
+            growth.append(i["earningsGrowth"])
+    pe, pb = (np.median(pes) if pes else np.nan), (np.median(pbs) if pbs else np.nan)
+    top_w = (hdf["Value ₹"].max() / hdf["Value ₹"].sum() * 100) if len(hdf) else 0
+    traits = {
+        "Value": np.clip(((30 - pe) / 20 * 60 if pd.notna(pe) else 0) + ((4 - pb) / 3 * 40 if pd.notna(pb) else 0), 0, 100),
+        "Growth": np.clip(((pe - 20) / 30 * 50 if pd.notna(pe) else 0) + (np.median(growth) * 200 if growth else 0), 0, 100),
+        "Momentum": np.clip(mom_share * 120, 0, 100),
+        "Active trader": np.clip(tpw / 10 * 70 + (30 - min(hold, 30)) / 30 * 30, 0, 100),
+        "Concentrated": np.clip((top_w - 10) / 30 * 100, 0, 100),
+        "Cautious": np.clip(((1.1 - np.median(betas)) / 0.6 * 100) if betas else 0, 0, 100),
+    }
+    top = max(traits, key=traits.get)
+    label = top if traits[top] >= 50 else "Balanced"
+    desc = {"Value": "You tend to buy companies that look cheap against their profits and assets.",
+            "Growth": "You lean towards companies priced for fast future growth.",
+            "Momentum": "You often buy stocks that have already risen sharply in the past month.",
+            "Active trader": "You trade often and hold positions for a short time.",
+            "Concentrated": "A large part of your money sits in very few stocks.",
+            "Cautious": "You prefer stocks that move less than the market.",
+            "Balanced": "No single style dominates - your choices mix several approaches."}
+    c1, c2 = st.columns([2, 3])
+    with c1:
+        f = go.Figure(go.Scatterpolar(r=list(traits.values()) + [list(traits.values())[0]],
+                                      theta=list(traits) + [list(traits)[0]], fill="toself",
+                                      line=dict(color=ROYAL), fillcolor="rgba(31,170,89,.25)"))
+        f.update_layout(polar=dict(radialaxis=dict(range=[0, 100], showticklabels=False)), showlegend=False,
+                        title="Your style profile")
+        show(f, 380)
+    with c2:
+        card(f"<b>Your investor personality: {label}</b><br>{desc[label]}<br><br>"
+             f"<small>Based on: {len(tx)} trades over {weeks:.0f} weeks ({tpw:.1f} a week) · average holding "
+             f"{hold:.0f} days · {mom_share*100:.0f}% of buys came after a 1-month rise above 8% · median P/E "
+             f"{pe:.1f} · median P/B {pb:.1f} · largest position {top_w:.0f}%.</small>")
+        st.caption("This describes how you have invested so far. Every style can work - the point is to know "
+                   "which one you are using, and its usual risks.")
+        st.dataframe(pd.DataFrame({"Trait": list(traits), "Score (0-100)": [round(v) for v in traits.values()]}),
+                     hide_index=True, width="stretch")
+
+
+def coach_mistakes(A, hdf):
+    tx = A["txns"]
+    if not tx:
+        st.info("No trades yet.")
+        return
+    found = []
+    for t in tx:
+        if t["side"] == "SELL" and t["realized_pnl"] > 0:
+            q = quote(t["symbol"])
+            if q and q["last"] > t["price"] * 1.10:
+                found.append(("Sold a winner early", f"You sold {t['symbol']} at {t['price']:,.2f} on {t['time'][:10]}. "
+                              f"It is {q['last']:,.2f} now ({(q['last']/t['price']-1)*100:+.0f}%).",
+                              "Selling winners quickly and keeping losers is one of the most common investor habits."))
+    for _, r in hdf.iterrows():
+        if r["P&L %"] < -15 and not r["Stop-loss"]:
+            found.append(("Holding a large loss without a stop-loss", f"{r.Symbol} is {r['P&L %']:.1f}% below your cost "
+                          f"and has no stop-loss.", "Losses that are left open can keep growing."))
+    if len(hdf) and hdf["Value ₹"].max() / hdf["Value ₹"].sum() > 0.25:
+        r = hdf.loc[hdf["Value ₹"].idxmax()]
+        found.append(("Concentration", f"{r.Symbol} is {r['Value ₹']/hdf['Value ₹'].sum()*100:.0f}% of your holdings.",
+                      "One company's bad news can move your whole portfolio."))
+    first = pd.Timestamp(tx[0]["time"])
+    tpw = len(tx) / max((pd.Timestamp.today() - first).days / 7, 1)
+    costs = sum(t["charges"] for t in tx)
+    gains = sum(t["realized_pnl"] for t in tx if t["realized_pnl"] > 0) + float(hdf.loc[hdf["P&L ₹"] > 0, "P&L ₹"].sum() if len(hdf) else 0)
+    if tpw > 5:
+        found.append(("Frequent trading", f"You average {tpw:.1f} trades a week.",
+                      f"Each trade costs money: {inr(costs)} so far" + (f", {costs/gains*100:.0f}% of your gross gains." if gains > 0 else ".")))
+    syms = tuple(sorted({t["symbol"] for t in tx if t["side"] == "BUY"}))
+    px_ = closes(syms, _period_for_days((pd.Timestamp.today() - first).days + 40))
+    for t in tx:
+        if t["side"] != "BUY" or px_.empty or t["symbol"] not in px_:
+            continue
+        ser = px_[t["symbol"]].dropna()
+        d = pd.Timestamp(t["time"]).normalize()
+        past = ser[ser.index <= d - pd.Timedelta(days=28)]
+        if len(past) and t["price"] / past.iloc[-1] - 1 > 0.15:
+            q = quote(t["symbol"])
+            if q and q["last"] < t["price"]:
+                found.append(("Bought after a sharp rally", f"You bought {t['symbol']} on {t['time'][:10]} after a "
+                              f"{(t['price']/past.iloc[-1]-1)*100:.0f}% one-month rise; it is now {(q['last']/t['price']-1)*100:+.1f}% from your price.",
+                              "Prices that have just jumped can fall back as quickly."))
+    if not found:
+        st.success("No common mistake patterns found in your trades so far.")
+        return
+    st.caption(f"{len(found)} observation(s). These describe what happened - they are not instructions.")
+    for title, what, why in found[:12]:
+        card(f"<b>{title}</b><br>{what}<br><small><i>Why it matters:</i> {why}</small>")
+
+
+def coach_scenarios(hdf):
+    B = factor_betas()
+    if B.empty:
+        st.error("Not enough live data to estimate scenario effects right now.")
+        return
+    if hdf.empty:
+        st.info("Buy some stocks first - scenarios are applied to your holdings.")
+        return
+    st.markdown("Pick a world event. The estimated effect on each holding comes from how its sector index "
+                "moved with these global markets over the last 2 years (weekly regression).")
+    pick = st.selectbox("Scenario", list(SCENARIOS) + ["Build my own"])
+    shock = dict.fromkeys(FACTORS, 0.0)
+    if pick == "Build my own":
+        cols = st.columns(3)
+        rng_ = {"S&P 500": 20, "Brent crude": 40, "USD/INR": 10, "US 10Y yield": 100, "Shanghai": 20, "US VIX": 100}
+        for k_, f_ in enumerate(FACTORS):
+            shock[f_] = cols[k_ % 3].slider(f"{f_} ({'bps' if f_ == 'US 10Y yield' else '%'})",
+                                             -float(rng_[f_]), float(rng_[f_]), 0.0, key=f"sc_{f_}")
+    else:
+        shock.update(SCENARIOS[pick])
+    vec = np.array([shock[f] for f in FACTORS])
+    rows = []
+    for _, r in hdf.iterrows():
+        idx = SECTOR_TO_IDX.get(r.Sector, "Nifty 50")
+        idx = idx if idx in B.index else "Nifty 50"
+        pct = float(B.loc[idx].values @ vec)
+        rows.append({"Symbol": r.Symbol, "Sector": r.Sector, "Linked index": idx, "Value ₹": r["Value ₹"],
+                     "Estimated move %": round(pct, 2), "Estimated ₹": round(r["Value ₹"] * pct / 100)})
+    R = pd.DataFrame(rows)
+    tot = R["Estimated ₹"].sum()
+    total_v = ss.acct["cash"] + R["Value ₹"].sum()
+    k = st.columns(2)
+    k[0].metric("Estimated effect on your portfolio", short_inr(tot), f"{tot/total_v*100:+.2f}%")
+    k[1].metric("Nifty 50 estimate", f"{float(B.loc['Nifty 50'].values @ vec):+.2f}%")
+    f = go.Figure(go.Bar(x=R["Estimated move %"], y=R.Symbol, orientation="h",
+                         marker_color=[NEG if v < 0 else ROYAL for v in R["Estimated move %"]]))
+    f.update_layout(title="Estimated move by holding (%)")
+    show(f, 60 + 28 * len(R) + 80)
+    st.dataframe(R, hide_index=True, width="stretch")
+    st.caption("Historical relationships, not forecasts. Real events also change how markets relate to each other.")
+
+
+def page_coach():
+    banner("Coach", "Plain-language explanations of your own portfolio - what happened and why. It explains; it does not advise.")
+    A = ss.acct
+    hdf = holdings_table()
+    curve = equity_curve(A)
+    m = perf_metrics(curve, A["start"])
+    t = st.tabs(["Why my returns", "My investor personality", "Mistake review", "What-if scenarios"])
+    with t[0]:
+        coach_why(A, hdf, curve, m)
+    with t[1]:
+        coach_personality(A, hdf)
+    with t[2]:
+        coach_mistakes(A, hdf)
+    with t[3]:
+        coach_scenarios(hdf)
+
+
+# ------------------------------ BANK LAB ------------------------------
+BANK_UNIVERSE = {
+    # public sector
+    "SBIN.NS": "State Bank of India", "BANKBARODA.NS": "Bank of Baroda", "BANKINDIA.NS": "Bank of India",
+    "PNB.NS": "Punjab National Bank", "CANBK.NS": "Canara Bank", "UNIONBANK.NS": "Union Bank of India",
+    "INDIANB.NS": "Indian Bank", "UCOBANK.NS": "UCO Bank", "CENTRALBK.NS": "Central Bank of India",
+    "IOB.NS": "Indian Overseas Bank", "MAHABANK.NS": "Bank of Maharashtra", "PSB.NS": "Punjab & Sind Bank",
+    # private
+    "HDFCBANK.NS": "HDFC Bank", "ICICIBANK.NS": "ICICI Bank", "KOTAKBANK.NS": "Kotak Mahindra Bank",
+    "AXISBANK.NS": "Axis Bank", "INDUSINDBK.NS": "IndusInd Bank", "IDFCFIRSTB.NS": "IDFC First Bank",
+    "FEDERALBNK.NS": "Federal Bank", "BANDHANBNK.NS": "Bandhan Bank", "AUBANK.NS": "AU Small Finance Bank",
+    "RBLBANK.NS": "RBL Bank", "YESBANK.NS": "Yes Bank", "CUB.NS": "City Union Bank", "KARURVYSYA.NS": "Karur Vysya Bank",
+    "SOUTHBANK.NS": "South Indian Bank", "KTKBANK.NS": "Karnataka Bank", "DCBBANK.NS": "DCB Bank",
+    "CSBBANK.NS": "CSB Bank", "TMB.NS": "Tamilnad Mercantile Bank", "J&KBANK.NS": "Jammu & Kashmir Bank",
+    "DHANBANK.NS": "Dhanlaxmi Bank",
+    # small finance
+    "EQUITASBNK.NS": "Equitas Small Finance Bank", "UJJIVANSFB.NS": "Ujjivan Small Finance Bank",
+    "SURYODAY.NS": "Suryoday Small Finance Bank", "ESAFSFB.NS": "ESAF Small Finance Bank",
+    "UTKARSHBNK.NS": "Utkarsh Small Finance Bank", "JSFB.NS": "Jana Small Finance Bank",
+    "CAPITALSFB.NS": "Capital Small Finance Bank",
+}
+STRAT_DEFAULTS = {"SMA crossover": {"fast": 20, "slow": 50}, "EMA crossover": {"fast": 12, "slow": 26},
+                  "RSI reversal": {"low": 30, "high": 70}, "MACD crossover": {}, "Bollinger reversal": {},
+                  "ML (Random Forest)": {"thr": 0.55}}
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def closes_range(symbols, start, end):
+    """Daily closes between two dates (strings), columns = tickers."""
+    try:
+        df = yf.download(list(symbols), start=start, end=(pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                         interval="1d", auto_adjust=True, progress=False, group_by="column", threads=True)
+    except Exception:
+        return pd.DataFrame()
+    if df is None or df.empty:
+        return pd.DataFrame()
+    c = df["Close"] if isinstance(df.columns, pd.MultiIndex) else df[["Close"]].rename(columns={"Close": symbols[0]})
+    c.index = _naive(c.index)
+    return c.dropna(how="all", axis=1).ffill()
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def ohlc_range(sym, start, end):
+    try:
+        d = yf.Ticker(sym).history(start=start, end=(pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                                   interval="1d", auto_adjust=True)
+        d.index = _naive(d.index)
+        return d
+    except Exception:
+        return pd.DataFrame()
+
+
+def lab_name(s):
+    return BANK_UNIVERSE.get(s) or ss.get("lab_names", {}).get(s) or s
+
+
+def period_picker(label, default_years, key):
+    c1, c2 = st.columns([1, 2])
+    kind = c1.radio(label, ["Last N years", "Custom dates"], key=f"{key}_kind", horizontal=False)
+    today = pd.Timestamp.today().normalize()
+    if kind == "Last N years":
+        n = c2.number_input("Years", 1, 20, default_years, key=f"{key}_n")
+        return (today - pd.DateOffset(years=int(n))).strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d"), f"{n}Y"
+    dr = c2.date_input("From - to", value=((today - pd.DateOffset(years=default_years)).date(), today.date()),
+                       max_value=today.date(), key=f"{key}_dates")
+    if isinstance(dr, (tuple, list)) and len(dr) == 2 and (pd.Timestamp(dr[1]) - pd.Timestamp(dr[0])).days >= 90:
+        return str(dr[0]), str(dr[1]), f"{dr[0]:%b %Y}-{dr[1]:%b %Y}"
+    st.warning("Pick a start and an end date at least 3 months apart.")
+    return None
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def lab_optimise(banks, start, end, rf, maxw):
+    px_ = closes_range(banks, start, end)
+    px_ = px_.loc[start:end].dropna(axis=1, thresh=40).dropna()
+    if px_.shape[1] < 2 or len(px_) < 40:
+        return None
+    r = px_.pct_change().dropna()
+    mu, cov = r.mean().values * 252, r.cov().values * 252
+    names = list(px_.columns)
+    stat = lambda w: (float(w @ mu), float(np.sqrt(w @ cov @ w)), float((w @ mu - rf) / np.sqrt(w @ cov @ w)))
+    ws = optimise(mu, cov, "Max Sharpe ratio", maxw, rf)
+    wm = optimise(mu, cov, "Min volatility", maxw, rf)
+    we = np.full(len(mu), 1 / len(mu))
+    if ws is None or wm is None:
+        return None
+    fr = []
+    for t in np.linspace(wm @ mu, max_feasible_return(mu, maxw) - 1e-6, 24):
+        wt = optimise(mu, cov, "Target return", maxw, rf, t)
+        if wt is not None:
+            fr.append((float(np.sqrt(wt @ cov @ wt)), float(t)))
+    return {"names": names, "days": len(r), "w_sharpe": ws.tolist(), "w_minvol": wm.tolist(), "w_equal": we.tolist(),
+            "stats": {"Max Sharpe": stat(ws), "Min volatility": stat(wm), "Equal weight": stat(we)},
+            "frontier": fr, "asset_mu": mu.tolist(), "asset_vol": np.sqrt(np.diag(cov)).tolist(),
+            "corr": r.corr().round(2).to_dict()}
+
+
+def ardl_fit(y, X, maxlag):
+    """Pure ARDL estimation (no Streamlit output). y, X are log-level series with a common index."""
+    import warnings
+    from statsmodels.stats.stattools import durbin_watson
+    from statsmodels.tsa.ardl import UECM, ardl_select_order
+    from statsmodels.tsa.stattools import adfuller
+    warnings.filterwarnings("ignore")
+    adf = []
+    for col, s in [("Bank", y)] + [(c, X[c]) for c in X]:
+        p0, p1 = adfuller(s, autolag="AIC")[1], adfuller(s.diff().dropna(), autolag="AIC")[1]
+        adf.append({"Series": col, "Level p": round(p0, 3), "1st diff p": round(p1, 3),
+                    "Order": "I(0)" if p0 < 0.05 else "I(1)" if p1 < 0.05 else "I(2)?"})
+    sel = ardl_select_order(y, maxlag, X, maxlag, trend="c", ic="aic")
+    res = sel.model.fit()
+    ar, dl = (sel.ar_lags or []), (sel.dl_lags or {})
+    p = max(ar) if ar else 0
+    q = {c: (max(dl[c]) if dl.get(c) else 0) if c in dl else None for c in X.columns}   # None = dropped by AIC
+    label = "ARDL(" + ", ".join([str(p)] + ["excl." if q[c] is None else str(q[c]) for c in X.columns]) + ")"
+    out = {"order": label, "n": int(res.nobs), "r2": float(getattr(res, "rsquared", np.nan)),
+           "aic": float(res.aic), "dw": float(durbin_watson(res.resid)), "adf": adf,
+           "coef": pd.DataFrame({"Coefficient": res.params, "Std error": res.bse, "p-value": res.pvalues}).round(4).reset_index().rename(columns={"index": "Term"}).to_dict("records"),
+           "fitted": res.fittedvalues.to_dict(), "actual": y.to_dict()}
+    try:
+        # bounds test always uses every chosen regressor (at least 1 lag each), as in Pesaran et al.
+        u = UECM(y, max(1, p), X, {c: max(1, q[c] or 0) for c in X.columns}, trend="c").fit()
+        b = u.bounds_test(case=3)
+        pv = np.atleast_1d(np.asarray(b.pvalue, dtype=float))
+        p_low, p_up = (pv[0], pv[-1]) if len(pv) > 1 else (pv[0], pv[0])
+        out.update(F=float(b.statistic), p_low=float(p_low), p_up=float(p_up),
+                   longrun=(-u.ci_params.drop([y.name, "const"], errors="ignore")).round(3).to_dict(),
+                   ecm=float(u.params.get(f"{y.name}.L1", np.nan)),
+                   conclusion="Long-run relationship" if p_up < 0.05 else "No long-run relationship" if p_low > 0.05 else "Inconclusive")
+    except Exception as e:
+        out.update(F=np.nan, p_low=np.nan, p_up=np.nan, longrun={}, ecm=np.nan, conclusion=f"Bounds test failed ({type(e).__name__})")
+    return out
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def lab_ardl(bank, regs, start, end, freq, maxlag):
+    tick = {"Bank": bank, **{r: ARDL_REGRESSORS[r] for r in regs}}
+    c = closes_range(tuple(tick.values()), start, end)
+    if c.empty or any(t not in c for t in tick.values()):
+        return {"error": "Missing data from Yahoo"}
+    c = c.rename(columns={v: k for k, v in tick.items()}).loc[start:end]
+    span = (pd.Timestamp(end) - pd.Timestamp(start)).days
+    use = freq if freq != "Auto" else ("Daily" if span < 730 else "Weekly")
+    if use == "Weekly":
+        c = c.resample("W-FRI").last()
+    elif use == "Monthly":
+        c = c.resample("ME").last()
+    c = c.dropna()
+    lv = np.log(c.where(c > 0))
+    if "US 10Y yield" in lv:
+        lv["US 10Y yield"] = c["US 10Y yield"]
+    lv = lv.dropna()
+    if len(lv) < 30:
+        return {"error": f"Only {len(lv)} {use.lower()} observations - choose a higher frequency or a longer period"}
+    try:
+        out = ardl_fit(lv["Bank"].rename("Bank"), lv.drop(columns="Bank"), maxlag)
+    except Exception as e:
+        return {"error": f"ARDL failed: {e}"}
+    out["freq"] = use
+    return out
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def lab_algo(bank, start, end, strat, params_json, capital, cost):
+    warm = (pd.Timestamp(start) - pd.DateOffset(years=3)).strftime("%Y-%m-%d")
+    df = ohlc_range(bank, warm, end)
+    if df.empty or df.loc[start:end].shape[0] < 40:
+        return None
+    p = json.loads(params_json)
+    pos, _ = signals(df, strat, p, pd.Timestamp(start))
+    eq, bh, T, met, held = backtest(df, pos, pd.Timestamp(start), pd.Timestamp(end), capital, cost)
+    return {"met": met, "eq": eq.to_dict(), "bh": bh.to_dict(), "trades": T.to_dict("records"),
+            "held": held.to_dict(), "close": df.Close.loc[start:end].to_dict()}
+
+
+def _series(d):
+    s = pd.Series(d)
+    s.index = pd.to_datetime(s.index)
+    return s.sort_index()
+
+
+def page_bank_lab():
+    banner("Bank Lab", "Portfolio optimisation, ARDL and algorithmic trading for any banks and any periods. "
+           "Default: our 4 project banks, 1 year vs 5 years.")
+    if not need_libs():
+        return
+    ss.setdefault("lab_extra", [])
+    ss.setdefault("lab_names", {})
+    opts = list(dict.fromkeys(list(BANK_UNIVERSE) + ss.lab_extra))
+    c1, c2 = st.columns([3, 2])
+    banks = c1.multiselect("Banks (type to search the list)", opts, default=list(PROJECT_BANKS.values()),
+                           format_func=lambda s: f"{lab_name(s)} ({s})", key="lab_banks")
+    with c2:
+        q = st.text_input("Not in the list? Search Yahoo Finance", placeholder="e.g. Saraswat, HSBC, JPM")
+        if q:
+            res = search(q)
+            if res:
+                k = st.selectbox("Results", range(len(res)), format_func=lambda j: f"{res[j]['name']} · {res[j]['symbol']} · {res[j]['exchange']}")
+                if st.button("Add to the list"):
+                    ss.lab_extra.append(res[k]["symbol"])
+                    ss.lab_names[res[k]["symbol"]] = res[k]["name"]
+                    st.rerun()
+            else:
+                st.caption("No match on Yahoo.")
+    mode = st.radio("Periods", ["Compare two periods", "Single period"], horizontal=True)
+    periods = []
+    if mode == "Compare two periods":
+        a, b = st.columns(2)
+        with a:
+            p1 = period_picker("Period A", 1, "pa")
+        with b:
+            p2 = period_picker("Period B", 5, "pb")
+        periods = [p for p in (p1, p2) if p]
+    else:
+        p1 = period_picker("Period", 1, "ps")
+        periods = [p1] if p1 else []
+    with st.expander("Settings"):
+        c = st.columns(4)
+        rf = c[0].number_input("Risk-free rate %", 0.0, 15.0, RF_RATE, 0.25, key="lab_rf") / 100
+        maxw = c[1].slider("Max weight per bank %", 10, 100, 60, key="lab_maxw") / 100
+        regs = c[2].multiselect("ARDL regressors", list(ARDL_REGRESSORS), default=["Nifty Bank", "USD/INR", "Brent crude"], key="lab_regs")
+        freq = c[3].selectbox("ARDL frequency", ["Auto", "Daily", "Weekly", "Monthly"], key="lab_freq",
+                              help="Auto = daily for periods under 2 years, weekly otherwise (enough data points)")
+        c = st.columns(4)
+        maxlag = c[0].slider("ARDL max lags", 1, 6, 4, key="lab_lag")
+        strats = c[1].multiselect("Trading strategies", STRATS, default=STRATS, key="lab_strats")
+        capital = c[2].number_input("Backtest capital ₹", 10_000.0, 10_00_00_000.0, 1_00_000.0, step=10_000.0, key="lab_cap")
+        cost = c[3].number_input("Cost per trade %", 0.0, 1.0, 0.12, 0.01, key="lab_cost") / 100
+        c = st.columns(4)
+        sp = {"SMA crossover": {"fast": c[0].number_input("SMA fast", 3, 100, 20, key="lsf"),
+                                "slow": c[0].number_input("SMA slow", 10, 250, 50, key="lss")},
+              "EMA crossover": {"fast": c[1].number_input("EMA fast", 3, 100, 12, key="lef"),
+                                "slow": c[1].number_input("EMA slow", 10, 250, 26, key="les")},
+              "RSI reversal": {"low": c[2].number_input("RSI buy below", 10, 45, 30, key="lrl"),
+                               "high": c[2].number_input("RSI sell above", 55, 90, 70, key="lrh")},
+              "MACD crossover": {}, "Bollinger reversal": {},
+              "ML (Random Forest)": {"thr": c[3].slider("ML buy if P(up) >", 0.50, 0.70, 0.55, 0.01, key="lml")}}
+    if not banks or not periods:
+        st.info("Choose at least one bank and a valid period.")
+        return
+    banks = tuple(banks)
+    ss.acct.setdefault("flags", {})
+    if not ss.acct["flags"].get("bank_lab"):
+        ss.acct["flags"]["bank_lab"] = True
+        save_account()
+    plabels = [p[2] for p in periods]
+    PCOL = [NAVY, ROYAL]
+    t = st.tabs(["📐 Portfolio optimisation", "📈 ARDL model", "⚙️ Algorithmic trading", "🗂️ Project data & ML", "⬇️ Export"])
+
+    # ---------- optimisation ----------
+    opt = {}
+    with t[0]:
+        if len(banks) < 2:
+            st.info("Portfolio optimisation needs at least 2 banks.")
+        else:
+            with st.spinner("Optimising..."):
+                for (s_, e_, l_) in periods:
+                    opt[l_] = lab_optimise(banks, s_, e_, rf, maxw)
+            cols = st.columns(len(periods))
+            for col, (s_, e_, l_) in zip(cols, periods):
+                r = opt[l_]
+                with col:
+                    st.markdown(f"**{l_}** · {s_} to {e_}")
+                    if not r:
+                        st.warning("Not enough overlapping data for this period.")
+                        continue
+                    stt = pd.DataFrame(r["stats"], index=["Return %/yr", "Volatility %/yr", "Sharpe"]).T
+                    stt.iloc[:, :2] *= 100
+                    st.dataframe(stt.round(2), width="stretch")
+                    W = pd.DataFrame({"Bank": [lab_name(n) for n in r["names"]],
+                                      "Max Sharpe %": np.round(np.array(r["w_sharpe"]) * 100, 1),
+                                      "Min volatility %": np.round(np.array(r["w_minvol"]) * 100, 1)})
+                    st.dataframe(W, hide_index=True, width="stretch")
+            ok = {l: r for l, r in opt.items() if r}
+            if ok:
+                f = go.Figure()
+                for (l_, r), colr in zip(ok.items(), PCOL):
+                    if r["frontier"]:
+                        f.add_scatter(x=[a * 100 for a, _ in r["frontier"]], y=[b * 100 for _, b in r["frontier"]],
+                                      mode="lines", name=f"Frontier {l_}", line=dict(color=colr, width=3))
+                    f.add_scatter(x=np.array(r["asset_vol"]) * 100, y=np.array(r["asset_mu"]) * 100, mode="markers+text",
+                                  text=[lab_name(n).replace(" Bank", "") for n in r["names"]], textposition="top center",
+                                  name=f"Banks {l_}", marker=dict(color=colr, size=9, symbol="circle-open"))
+                    rs = r["stats"]["Max Sharpe"]
+                    f.add_scatter(x=[rs[1] * 100], y=[rs[0] * 100], mode="markers", name=f"Max Sharpe {l_}",
+                                  marker=dict(color=colr, size=16, symbol="star"))
+                f.update_layout(title="Efficient frontiers", xaxis_title="Volatility % / yr", yaxis_title="Return % / yr")
+                show(f, 460)
+                wdf = pd.concat([pd.DataFrame({"Bank": [lab_name(n) for n in r["names"]], "Weight %": np.array(r["w_sharpe"]) * 100,
+                                               "Period": l_}) for l_, r in ok.items()])
+                show(px.bar(wdf, x="Bank", y="Weight %", color="Period", barmode="group", color_discrete_sequence=PCOL,
+                            title="Max-Sharpe weights by period"), 360)
+                lines = []
+                for l_, r in ok.items():
+                    i = int(np.argmax(r["w_sharpe"]))
+                    lines.append(f"<b>{l_}</b>: the best risk-adjusted mix puts {r['w_sharpe'][i]*100:.0f}% in "
+                                 f"{lab_name(r['names'][i])}; Sharpe {r['stats']['Max Sharpe'][2]:.2f} vs "
+                                 f"{r['stats']['Equal weight'][2]:.2f} for equal weights.")
+                if len(ok) == 2:
+                    (la, ra), (lb, rb) = list(ok.items())
+                    common = [n for n in ra["names"] if n in rb["names"]]
+                    if common:
+                        dif = {n: rb["w_sharpe"][rb["names"].index(n)] - ra["w_sharpe"][ra["names"].index(n)] for n in common}
+                        n_ = max(dif, key=lambda k: abs(dif[k]))
+                        lines.append(f"The biggest change between periods is {lab_name(n_)} ({dif[n_]*100:+.0f} points). "
+                                     "Short periods follow recent winners; longer periods give steadier estimates.")
+                card("<b>Analysis</b><br>" + "<br>".join("• " + l for l in lines))
+
+    # ---------- ARDL ----------
+    ardl = {}
+    with t[1]:
+        if not regs:
+            st.info("Choose at least one ARDL regressor in Settings.")
+        else:
+            with st.spinner("Estimating ARDL models..."):
+                for (s_, e_, l_) in periods:
+                    for b_ in banks:
+                        ardl[(l_, b_)] = lab_ardl(b_, tuple(regs), s_, e_, freq, maxlag)
+            rows = []
+            for (l_, b_), r in ardl.items():
+                if "error" in r:
+                    rows.append({"Period": l_, "Bank": lab_name(b_), "Result": r["error"]})
+                    continue
+                row = {"Period": l_, "Bank": lab_name(b_), "Freq": r["freq"], "Obs": r["n"], "Model": r["order"],
+                       "R²": round(r["r2"], 3), "Bounds F": round(r["F"], 2) if pd.notna(r["F"]) else None,
+                       "p (I(1) bound)": round(r["p_up"], 3) if pd.notna(r["p_up"]) else None,
+                       "Result": r["conclusion"], "Speed of adjustment": round(r["ecm"], 3) if pd.notna(r["ecm"]) else None}
+                row.update({f"LR: {k}": v for k, v in r["longrun"].items()})
+                rows.append(row)
+            S = pd.DataFrame(rows)
+            st.markdown("**Summary** - ARDL in log levels; lags chosen by AIC ('excl.' = regressor not needed in the "
+                        "short-run model). The bounds test checks every chosen regressor for a stable long-run relationship.")
+            st.dataframe(S, hide_index=True, width="stretch")
+            good = S[S.Result == "Long-run relationship"] if "Result" in S else S.iloc[0:0]
+            lines = [f"{l_}: {len(good[good.Period == l_])} of {len(banks)} banks show a long-run relationship with "
+                     f"{', '.join(regs)}." for l_ in plabels]
+            lrcols = [c for c in S.columns if c.startswith("LR: ")]
+            if lrcols and len(S.dropna(subset=lrcols, how="all")):
+                avg = S[lrcols].abs().mean().sort_values(ascending=False)
+                lines.append(f"Across banks, the strongest long-run link is with <b>{avg.index[0][4:]}</b> "
+                             f"(average |elasticity| {avg.iloc[0]:.2f}).")
+            lines.append("Speed of adjustment (negative) = share of a gap from the long-run level closed each period.")
+            card("<b>Analysis</b><br>" + "<br>".join("• " + l for l in lines))
+            c1, c2 = st.columns(2)
+            pl = c1.selectbox("Detail: period", plabels, key="ardl_dp")
+            bk = c2.selectbox("Detail: bank", banks, format_func=lab_name, key="ardl_db")
+            r = ardl.get((pl, bk), {})
+            if r and "error" not in r:
+                m = st.columns(4)
+                m[0].metric("Model", r["order"])
+                m[1].metric("R²", f"{r['r2']:.3f}")
+                m[2].metric("Durbin-Watson", f"{r['dw']:.2f}")
+                m[3].metric("Bounds F", f"{r['F']:.2f}" if pd.notna(r["F"]) else "—")
+                c1, c2 = st.columns(2)
+                c1.markdown("**Stationarity (ADF p-values)**")
+                c1.dataframe(pd.DataFrame(r["adf"]), hide_index=True, width="stretch")
+                c2.markdown("**Coefficients**")
+                c2.dataframe(pd.DataFrame(r["coef"]), hide_index=True, width="stretch", height=300)
+                a_, f_ = _series(r["actual"]), _series(r["fitted"])
+                show(go.Figure([go.Scatter(x=a_.index, y=a_, name="Actual (log price)", line=dict(color=NAVY)),
+                                go.Scatter(x=f_.index, y=f_, name="Fitted", line=dict(color=ROYAL, dash="dot"))]).update_layout(
+                    title=f"{lab_name(bk)} · {pl}: actual vs fitted"), 340)
+            elif r:
+                st.warning(r["error"])
+
+    # ---------- algorithmic trading ----------
+    algo = {}
+    with t[2]:
+        if not strats:
+            st.info("Choose at least one strategy in Settings.")
+        else:
+            with st.spinner("Backtesting strategies..."):
+                for (s_, e_, l_) in periods:
+                    for b_ in banks:
+                        for st_ in strats:
+                            algo[(l_, b_, st_)] = lab_algo(b_, s_, e_, st_, json.dumps(sp[st_]), capital, cost)
+            rows = [{"Period": l_, "Bank": lab_name(b_), "Strategy": st_, **{k: round(v, 2) if isinstance(v, float) else v
+                                                                            for k, v in r["met"].items()}}
+                    for (l_, b_, st_), r in algo.items() if r]
+            A_ = pd.DataFrame(rows)
+            if A_.empty:
+                st.warning("No price data for these banks and periods.")
+            else:
+                st.markdown("**Results** - long-only, trades at the next day's close, costs included")
+                st.dataframe(A_, hide_index=True, width="stretch")
+                avg = A_.groupby(["Period", "Strategy"])["Sharpe"].mean().reset_index()
+                show(px.bar(avg, x="Strategy", y="Sharpe", color="Period", barmode="group", color_discrete_sequence=PCOL,
+                            title="Average Sharpe ratio across selected banks"), 360)
+                lines = []
+                for l_ in plabels:
+                    sub = A_[A_.Period == l_]
+                    if len(sub):
+                        best = sub.groupby("Strategy")["Sharpe"].mean().idxmax()
+                        beat = (sub["Total return %"] > sub["Buy & hold %"]).mean() * 100
+                        lines.append(f"<b>{l_}</b>: best strategy on average is {best}; {beat:.0f}% of bank-strategy "
+                                     f"pairs beat buy & hold.")
+                lines.append("Trend rules (SMA/EMA/MACD) do better in strong trends; reversal rules (RSI/Bollinger) "
+                             "in sideways markets. A rule that wins in one period can lose in another.")
+                card("<b>Analysis</b><br>" + "<br>".join("• " + l for l in lines))
+                c1, c2, c3 = st.columns(3)
+                pl = c1.selectbox("Detail: period", plabels, key="algo_dp")
+                bk = c2.selectbox("Detail: bank", banks, format_func=lab_name, key="algo_db")
+                sg = c3.selectbox("Detail: strategy", strats, key="algo_ds")
+                r = algo.get((pl, bk, sg))
+                if r:
+                    cl, held, eq, bh = _series(r["close"]), _series(r["held"]), _series(r["eq"]), _series(r["bh"])
+                    ch = held.diff().fillna(0)
+                    b_i, s_i = ch[ch > 0].index, ch[ch < 0].index
+                    f = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.6, 0.4], vertical_spacing=0.05)
+                    f.add_scatter(x=cl.index, y=cl, name="Price", line=dict(color=NAVY), row=1, col=1)
+                    f.add_scatter(x=b_i, y=cl.reindex(b_i), mode="markers", name="Buy",
+                                  marker=dict(symbol="triangle-up", size=10, color=POS), row=1, col=1)
+                    f.add_scatter(x=s_i, y=cl.reindex(s_i), mode="markers", name="Sell",
+                                  marker=dict(symbol="triangle-down", size=10, color=NEG), row=1, col=1)
+                    f.add_scatter(x=eq.index, y=eq, name="Strategy ₹", line=dict(color=ROYAL, width=2), row=2, col=1)
+                    f.add_scatter(x=bh.index, y=bh, name="Buy & hold ₹", line=dict(color="#888", dash="dash"), row=2, col=1)
+                    f.update_layout(title=f"{lab_name(bk)} · {sg} · {pl}")
+                    show(f, 560)
+                    with st.expander(f"Trade log ({len(r['trades'])} trades)"):
+                        st.dataframe(pd.DataFrame(r["trades"]), hide_index=True, width="stretch")
+
+    # ---------- project data ----------
+    with t[3]:
+        bank_project_section()
+
+    # ---------- export ----------
+    with t[4]:
+        st.markdown("Download every table from this run as one Excel workbook - ready for a project report.")
+        if st.button("Prepare Excel file"):
+            from io import BytesIO
+            buf = BytesIO()
+            with pd.ExcelWriter(buf, engine="openpyxl") as xw:
+                pd.DataFrame({"Setting": ["Banks", "Periods", "Risk-free rate", "Max weight", "ARDL regressors",
+                                          "ARDL frequency", "Strategies", "Capital", "Cost per trade", "Created"],
+                              "Value": [", ".join(lab_name(b) for b in banks), "; ".join(f"{l} ({s} to {e})" for s, e, l in periods),
+                                        f"{rf*100:.2f}%", f"{maxw*100:.0f}%", ", ".join(regs), freq, ", ".join(strats),
+                                        capital, f"{cost*100:.2f}%", datetime.now().strftime("%Y-%m-%d %H:%M")]}
+                             ).to_excel(xw, sheet_name="Settings", index=False)
+                for l_, r in opt.items():
+                    if r:
+                        pd.DataFrame({"Bank": [lab_name(n) for n in r["names"]], "Max Sharpe weight": r["w_sharpe"],
+                                      "Min volatility weight": r["w_minvol"], "Exp. return": r["asset_mu"],
+                                      "Volatility": r["asset_vol"]}).to_excel(xw, sheet_name=f"Opt {l_}"[:31], index=False)
+                        pd.DataFrame(r["stats"], index=["Return", "Volatility", "Sharpe"]).T.to_excel(xw, sheet_name=f"Opt stats {l_}"[:31])
+                if ardl:
+                    pd.DataFrame([{"Period": l_, "Bank": lab_name(b_), **({k: v for k, v in r.items()
+                                                                          if k in ("freq", "n", "order", "r2", "aic", "dw", "F", "p_low", "p_up", "ecm", "conclusion", "error")}),
+                                   **{f"LR {k}": v for k, v in r.get("longrun", {}).items()}} for (l_, b_), r in ardl.items()]
+                                 ).to_excel(xw, sheet_name="ARDL summary", index=False)
+                    coef = [dict(Period=l_, Bank=lab_name(b_), **c) for (l_, b_), r in ardl.items() if "coef" in r for c in r["coef"]]
+                    if coef:
+                        pd.DataFrame(coef).to_excel(xw, sheet_name="ARDL coefficients", index=False)
+                if algo:
+                    pd.DataFrame([{"Period": l_, "Bank": lab_name(b_), "Strategy": s_, **r["met"]}
+                                  for (l_, b_, s_), r in algo.items() if r]).to_excel(xw, sheet_name="Algo results", index=False)
+                    tr = [dict(Period=l_, Bank=lab_name(b_), Strategy=s_, **x) for (l_, b_, s_), r in algo.items() if r for x in r["trades"]]
+                    if tr:
+                        pd.DataFrame(tr).to_excel(xw, sheet_name="Algo trades", index=False)
+            st.download_button("⬇️ Download InvestSim_Bank_Lab.xlsx", buf.getvalue(), "InvestSim_Bank_Lab.xlsx",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def bank_project_section():
+    with st.expander("Data source"):
+        st.file_uploader("Upload an updated FA_project_template.xlsx (optional)", type="xlsx", key="fa_upload")
+    raw, src = fa_data()
+    d = fa_features(raw)
+    st.caption(f"Our collected fundamentals: {src} · {d.Bank.nunique()} banks · {len(d)} bank-years · "
+               f"{d['Fiscal Year'].min()} to {d['Fiscal Year'].max()}")
+    view = st.radio("View", ["Data & trends", "ML on fundamentals", "Panel ARDL (annual)"], horizontal=True,
+                    label_visibility="collapsed")
+    if view == "Data & trends":
+        num = [c for c in d.columns if c not in ("Bank", "FY", "Fiscal Year") and d[c].notna().sum() >= 8]
+        c1, c2 = st.columns([1, 3])
+        metric = c1.selectbox("Metric", num, index=num.index("ROA (%)") if "ROA (%)" in num else 0)
+        bsel = c1.multiselect("Banks", sorted(d.Bank.unique()), default=sorted(d.Bank.unique()))
+        dd = d[d.Bank.isin(bsel)]
+        with c2:
+            order = d.sort_values("FY")["Fiscal Year"].unique().tolist()
+            show(px.line(dd.sort_values("FY"), x="Fiscal Year", y=metric, color="Bank", markers=True,
+                         category_orders={"Fiscal Year": order},
+                         color_discrete_sequence=[NAVY, ROYAL, NEG, "#C9A227"], title=metric), 400)
+        last = dd.sort_values("FY").groupby("Bank").tail(1).set_index("Bank")
+        key = ["Fiscal Year", "ROA (%)", "ROE (%)", "NIM (%)", "GNPA (%)", "NNPA (%)", "CRAR (%)", "Cost-to-Income (%)", "P/B (x)"]
+        st.markdown("**Latest year snapshot**")
+        st.dataframe(last[key].round(2), width="stretch")
+        issues = []
+        if "Equity Beta" in d and (d["Equity Beta"].abs() > 5).any():
+            bad = d[d["Equity Beta"].abs() > 5]
+            issues.append(f"Equity Beta looks wrong for {', '.join(sorted(bad.Bank.unique()))} ({len(bad)} values above 5). "
+                          "Bank betas are usually 0.5-2.")
+        if d.groupby("Bank").FY.min().nunique() > 1:
+            issues.append("Year coverage differs by bank: " + ", ".join(f"{b} {g.FY.min()-1}-{g.FY.max()}" for b, g in d.groupby("Bank")))
+        if issues:
+            card("<b>Data quality notes</b><ul>" + "".join(f"<li><small>{i}</small></li>" for i in issues) + "</ul>")
+        with st.expander("Full data table"):
+            st.dataframe(d, hide_index=True, width="stretch")
+    elif view == "ML on fundamentals":
+        ml_fundamentals_lab(d)
+    else:
+        num = [c for c in FA_FEATURES + ["Annual Stock Return (%)", "Net Profit (₹ Cr)"] if c in d]
+        c1, c2 = st.columns(2)
+        yv = c1.selectbox("Dependent variable", num, index=num.index("Annual Stock Return (%)"))
+        xs = c2.multiselect("Explanatory (max 3)", [x for x in num if x != yv], default=["ROA (%)", "GNPA (%)", "CRAR (%)"],
+                            max_selections=3)
+        if xs:
+            ardl_panel(d, yv, xs)
+
+
+# ------------------------------ ABOUT ------------------------------
 def page_about():
-    banner("About BlueWave", "Team project - virtual trading and investment planning.")
-    st.markdown(f"**Faculty guide:** [{FACULTY[0]}]({FACULTY[1]})")
-    st.markdown("**Team**")
-    for m in TEAM:
-        st.markdown(f"- [{m}]({TEAM_LINKS[m]}) (LinkedIn)" if TEAM_LINKS.get(m) else f"- {m}")
+    banner("About InvestSim", "Learn. Invest. Compete. Improve.")
+    c1, c2 = st.columns([1, 3])
+    with c1:
+        st.markdown(logo_svg("static", 170, "about"), unsafe_allow_html=True)
+    with c2:
+        st.markdown(f"**Faculty guide:** [{FACULTY[0]}]({FACULTY[1]})")
+        st.markdown("**Team**")
+        for m_ in TEAM:
+            st.markdown(f"- [{m_}]({TEAM_LINKS[m_]}) (LinkedIn)" if TEAM_LINKS.get(m_) else f"- {m_}")
     st.markdown("""
-- **Live data:** Yahoo Finance via the `yfinance` library (prices, charts, company profiles, ratios, news).
-  NSE/BSE quotes on Yahoo can be delayed by a few minutes. Yahoo data is for personal and educational use.
-- **Company list:** the full NSE equity list (from NSE's public file) plus a search box covering every
-  symbol on Yahoo Finance (NSE `.NS`, BSE `.BO`, US, and other exchanges).
-- **Virtual money only:** no real orders are placed. Accounts are saved in `bluewave_accounts/`.
-- **Methods used:** SMA/EMA, RSI, MACD, Bollinger bands; logistic regression, decision tree and random forest
-  (scikit-learn, chronological train/test split); ARDL with bounds test (statsmodels); mean-variance portfolio
-  optimisation (scipy); rule-based and ML algorithmic-trading backtests with transaction costs.
-- **Project data:** 4 banks (Bank of Baroda, Bank of India, Punjab National Bank, UCO Bank) from our
-  FA_project_template.xlsx. Put the file next to the app, upload it in Bank Research, or use the built-in copy.
-- **Not investment advice.** Portfolio suggestions are rule-based examples for learning.
-  Speak to a SEBI-registered investment adviser before investing real money.
+**What InvestSim is.** A stock-market simulator: virtual money, real listed companies, real prices. Practise,
+compete on risk-adjusted returns, and learn from plain-language explanations of your own decisions.
+
+**Data.** Prices, charts, company profiles, ratios and news come from Yahoo Finance through `yfinance`
+(Indian quotes may be delayed a few minutes; for personal and educational use). Company descriptions fall back
+to Wikipedia when Yahoo's profile is unavailable. Our bank fundamentals come from our FA project workbook.
+
+**Methods.** SMA/EMA, RSI, MACD, Bollinger bands · logistic regression, decision tree and random forest
+(scikit-learn, chronological train/test splits) · ARDL with the Pesaran bounds test (statsmodels) ·
+mean-variance portfolio optimisation (scipy) · rule-based and ML algorithmic-trading backtests with costs ·
+Sharpe ratio, beta, maximum drawdown, CAGR.
+
+**Rules we follow.** Virtual money only; no real orders; no cash prizes. The coach explains what happened - it does
+not tell anyone what to buy or sell. Not investment advice.
 """)
 
 
-ROUTES = dict(zip(PAGES, [page_home, page_trading, page_advisor_full, page_sector_builder, page_bank_research, page_sectors, page_trends, page_global,
-                          page_alts, page_retirement, page_risk, page_about]))
+ROUTES = dict(zip(PAGES, [page_home, page_explore, page_portfolio, page_compete, page_coach, page_bank_lab, page_about]))
 ROUTES[page]()
