@@ -278,6 +278,16 @@ def tags(items):
     return "".join(f'<span class="bw-tag">{i}</span>' for i in items)
 
 
+def tidy(fig, h, top=96, lift_px=0):
+    """Title at the very top, legend in its own row just under it, so the two never overlap."""
+    plot_h = max(h - top - 40, 100)
+    fig.update_layout(title=dict(y=1, yref="container", yanchor="top", pad=dict(t=12), x=0.01, xanchor="left"),
+                      legend=dict(orientation="h", x=0, xanchor="left", yanchor="bottom", y=1 + (8 + lift_px) / plot_h,
+                                  bgcolor="rgba(255,255,255,0)"),
+                      margin=dict(t=top))
+    return fig
+
+
 def show(fig, h=None):
     if h:
         fig.update_layout(height=h)
@@ -3095,9 +3105,6 @@ def perf_metrics(curve, start_cash):
 
 # ------------------------------ HOME ------------------------------
 def page_home():
-    if not ss.get("splash_done"):
-        st.markdown(splash_html(), unsafe_allow_html=True)
-        ss.splash_done = True
     c1, c2 = st.columns([1, 2], vertical_alignment="center")
     with c1:
         st.markdown(f'<div style="text-align:center">{logo_svg("loop", 250, "home")}</div>', unsafe_allow_html=True)
@@ -3864,6 +3871,12 @@ def lab_opt(rets, rf, maxw, ppy, n_random=20000):
         wt = optimise(mu, cov, "Target return", maxw, rf, t)
         if wt is not None:
             ex_front.append([float(t), float(np.sqrt(wt @ cov @ wt))] + wt.tolist())
+    low_ret = -max_feasible_return(-mu, maxw)                       # lowest return reachable under the weight cap
+    low_front = []                                                  # inefficient lower branch (below min volatility)
+    for t in np.linspace(low_ret + 1e-6, wm @ mu, 15):
+        wt = optimise(mu, cov, "Target return", maxw, rf, t)
+        if wt is not None:
+            low_front.append([float(t), float(np.sqrt(wt @ cov @ wt))])
     edges = np.linspace(pm.min(), pm.max(), 31)                     # create.EfficientFrontier(type = "random")
     rd_front = []
     for a, b in zip(edges[:-1], edges[1:]):
@@ -3879,10 +3892,98 @@ def lab_opt(rets, rf, maxw, ppy, n_random=20000):
                       "Equal weight": stat(we)},
             "r_obj": {"mean (per period)": float(wr @ m_p), "StdDev (per period)": float(np.sqrt(wr @ c_p @ wr)),
                       "objective StdDev − mean": float(np.min(obj))},
-            "ex_front": ex_front, "rd_front": rd_front,
+            "ex_front": ex_front, "rd_front": rd_front, "low_front": low_front, "rf": rf,
             "cloud": {"vol": (ps[keep] * np.sqrt(ppy)).tolist(), "ret": (pm[keep] * ppy).tolist(),
                       "hhi": (W[keep] ** 2).sum(axis=1).tolist()},
             "asset_mu": mu.tolist(), "asset_vol": np.sqrt(np.diag(cov)).tolist()}
+
+
+GOLD = "#C9A227"
+
+
+def frontier_figure(r, label, show_cloud=False):
+    """Classic efficient-frontier chart: inefficient lower branch, efficient upper branch, key portfolios, CML."""
+    eff = sorted(r["ex_front"], key=lambda x: x[0])
+    low = sorted(r.get("low_front", []), key=lambda x: x[0])
+    f = go.Figure()
+    if show_cloud:
+        cl = r["cloud"]
+        f.add_scatter(x=np.array(cl["vol"]) * 100, y=np.array(cl["ret"]) * 100, mode="markers", name="Random portfolios",
+                      marker=dict(size=4, color="#C9D3E0", opacity=.55), hoverinfo="skip")
+    if low:
+        f.add_scatter(x=[x[1] * 100 for x in low], y=[x[0] * 100 for x in low], mode="lines", name="Inefficient portfolios",
+                      line=dict(color=NAVY, width=2.5))
+    f.add_scatter(x=[x[1] * 100 for x in eff], y=[x[0] * 100 for x in eff], mode="lines", name="Efficient frontier",
+                  line=dict(color=NEG, width=4),
+                  hovertemplate="Risk %{x:.1f}%<br>Return %{y:.1f}%<extra>Efficient frontier</extra>")
+    ms, mv, ew = r["stats"]["Max Sharpe"], r["stats"]["Min volatility"], r["stats"]["Equal weight"]
+    rf = r.get("rf", RF_RATE / 100)
+    xmax = max([x[1] for x in eff] + list(r["asset_vol"])) * 100 * 1.08
+    if ms[2] > 0:                                                    # capital market line: rf through the tangency portfolio
+        f.add_scatter(x=[0, xmax], y=[rf * 100, (rf + ms[2] * xmax / 100) * 100], mode="lines", name="Capital market line",
+                      line=dict(color="#8A94A6", width=1.5, dash="dash"), hoverinfo="skip")
+    av, am = np.array(r["asset_vol"]) * 100, np.array(r["asset_mu"]) * 100
+    f.add_scatter(x=av, y=am, mode="markers", name="Single banks",
+                  text=[lab_name(n) for n in r["names"]], hovertemplate="%{text}<br>Risk %{x:.1f}%<br>Return %{y:.1f}%<extra></extra>",
+                  marker=dict(color="white", size=10, line=dict(color=NAVY, width=2)), cliponaxis=False)
+    cx, cy = float(np.mean([x[1] for x in eff]) * 100), float(np.mean([x[0] for x in eff]) * 100)
+    sx = max(float(np.ptp(np.r_[av, [x[1] * 100 for x in eff]])), 1e-6)
+    sy = max(float(np.ptp(np.r_[am, [x[0] * 100 for x in eff]])), 1e-6)
+    for i, (n, x0, y0) in enumerate(zip(r["names"], av, am)):        # label each bank, pushed away from the curve
+        dx, dy = (x0 - cx) / sx, (y0 - cy) / sy
+        k = np.hypot(dx, dy) or 1.0
+        near = [j for j in range(len(av)) if j != i and np.hypot((av[j] - x0) / sx, (am[j] - y0) / sy) < 0.2]
+        if any(am[j] > y0 for j in near):                              # a close neighbour sits above: label this one below
+            dy = -abs(dy) - 0.5
+            k = np.hypot(dx, dy)
+        f.add_annotation(x=x0, y=y0, text=lab_name(n).replace("Punjab National Bank", "PNB"), showarrow=True, arrowwidth=1,
+                         arrowcolor="#B8C2D1", ax=float(55 * dx / k), ay=float(-38 * dy / k), font=dict(size=12, color=TEXT),
+                         bgcolor="rgba(255,255,255,.8)")
+    for (nm, s3, sym, col) in (("Minimum risk", mv, "circle", NAVY), ("Max Sharpe", ms, "star", GOLD)):
+        f.add_scatter(x=[s3[1] * 100], y=[s3[0] * 100], mode="markers",
+                      name=f"{nm}: {s3[0]*100:.1f}% return, {s3[1]*100:.1f}% risk",
+                      marker=dict(symbol=sym, size=18 if sym == "star" else 12, color=col, line=dict(color="white", width=1)),
+                      hovertemplate=f"{nm}<br>Risk %{{x:.1f}}%<br>Return %{{y:.1f}}%<extra></extra>")
+    f.add_scatter(x=[ew[1] * 100], y=[ew[0] * 100], mode="markers", name="Equal weight",
+                  marker=dict(symbol="square", size=10, color="#8A94A6"))
+    allv = np.r_[av, [x[1] * 100 for x in eff + low]]
+    allr = np.r_[am, [x[0] * 100 for x in eff + low]]
+    if len(low) >= 3 and len(eff) >= 3:                              # same risk, better return
+        lv, lr = low[0][1], low[0][0]                                  # the lowest-return inefficient portfolio
+        ev = np.array([x[1] for x in eff]); er = np.array([x[0] for x in eff])
+        if ev.min() <= lv <= ev.max():
+            hi = float(np.interp(lv, ev, er))
+            if (hi - lr) * 100 > 0.12 * float(np.ptp(allr)):
+                f.add_shape(type="line", x0=lv * 100, x1=lv * 100, y0=lr * 100, y1=hi * 100,
+                            line=dict(color="#8A94A6", width=1.2, dash="dot"))
+                f.add_annotation(x=lv * 100, y=(lr + hi) * 50, text="Same risk,<br>higher return", showarrow=False,
+                                 xanchor="left", xshift=8, font=dict(size=11, color="#5B6575"))
+    pad_x, pad_y = 0.12 * float(np.ptp(allv)) + 1, 0.16 * float(np.ptp(allr)) + 1
+    f.update_layout(title=f"Efficient frontier · {label}", xaxis_title="Risk (volatility, % a year)",
+                    yaxis_title="Return (% a year)",
+                    xaxis=dict(range=[float(allv.min()) - pad_x, float(allv.max()) + pad_x]),
+                    yaxis=dict(range=[float(allr.min()) - pad_y, float(allr.max()) + pad_y]),
+                    legend=dict(orientation="h", yanchor="top", y=-0.15, x=0), margin=dict(t=56, b=120, r=40))
+    return f
+
+
+def pair_figures(R_, pairs):
+    """One clean scatter per chosen pair of assets, with a fitted line and the correlation."""
+    figs = []
+    for a, b in pairs:
+        x, y = R_[a] * 100, R_[b] * 100
+        c = float(np.corrcoef(x, y)[0, 1])
+        k = np.polyfit(x, y, 1)
+        xs = np.linspace(x.min(), x.max(), 2)
+        f = go.Figure([go.Scatter(x=x, y=y, mode="markers", marker=dict(size=5, color=NAVY, opacity=.45), name="Days",
+                                  hovertemplate=f"{a}: %{{x:.2f}}%<br>{b}: %{{y:.2f}}%<extra></extra>"),
+                       go.Scatter(x=xs, y=k[0] * xs + k[1], mode="lines", line=dict(color=NEG, width=2), name="Best-fit line")])
+        f.update_layout(title=dict(text=f"{a} vs {b} · correlation {c:.2f}", font=dict(size=14)), showlegend=False,
+                        xaxis_title=f"{a} daily return %", yaxis_title=f"{b} daily return %", margin=dict(t=50, l=10, r=10, b=10))
+        f.add_hline(y=0, line=dict(color="#D5DDE8", width=1))
+        f.add_vline(x=0, line=dict(color="#D5DDE8", width=1))
+        figs.append(f)
+    return figs
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -4182,24 +4283,24 @@ def page_bank_lab():
                            f"{r['r_obj']['StdDev (per period)']*100:.3f}% per {PER_WORD[fname]}.")
         ok = {l: r for l, r in opt.items() if r}
         if ok:
-            f = go.Figure()
-            for (l_, r), colr in zip(ok.items(), PCOL):
-                fr = r["ex_front"]
-                f.add_scatter(x=[x[1] * 100 for x in fr], y=[x[0] * 100 for x in fr], mode="lines",
-                              name=f"Frontier {l_}", line=dict(color=colr, width=3))
-                f.add_scatter(x=np.array(r["asset_vol"]) * 100, y=np.array(r["asset_mu"]) * 100, mode="markers+text",
-                              text=[lab_name(n).replace(" Bank", "")[:18] for n in r["names"]], textposition="top center",
-                              name=f"Assets {l_}", marker=dict(color=colr, size=9, symbol="circle-open"))
-                for nm, sym in (("Max Sharpe", "star"), ("R-style (mean − StdDev)", "diamond")):
-                    s3 = r["stats"][nm]
-                    f.add_scatter(x=[s3[1] * 100], y=[s3[0] * 100], mode="markers", name=f"{nm} {l_}",
-                                  marker=dict(color=colr, size=15, symbol=sym))
-            f.update_layout(title="Efficient frontiers (annualised)", xaxis_title="Volatility % / yr", yaxis_title="Return % / yr")
-            show(f, 460)
+            st.markdown("### Efficient frontier")
+            c1, c2 = st.columns([3, 2])
+            fl = c1.radio("Period", list(ok), horizontal=True, key="ef_p" + SK) if len(ok) > 1 else list(ok)[0]
+            cloud = c2.toggle("Show 20,000 random portfolios", value=False, key="ef_cloud" + SK)
+            show(frontier_figure(ok[fl], fl, cloud), 560)
+            st.caption("Red = efficient frontier: the highest return for each level of risk. Navy = inefficient portfolios: "
+                       "same risk is available with a better return. Dashed line = capital market line from the "
+                       "risk-free rate through the Max Sharpe portfolio.")
             wdf = pd.concat([pd.DataFrame({"Asset": [lab_name(n)[:22] for n in r["names"]], "Weight %": np.array(r["w"]["Max Sharpe"]) * 100,
                                            "Period": l_}) for l_, r in ok.items()])
-            show(px.bar(wdf, x="Asset", y="Weight %", color="Period", barmode="group", color_discrete_sequence=PCOL,
-                        title="Max-Sharpe weights by period (chart.Weights)"), 340)
+            fw = px.bar(wdf, x="Asset", y="Weight %", color="Period", barmode="group", color_discrete_sequence=PCOL,
+                        text="Weight %", title="Max-Sharpe weights by period (chart.Weights)")
+            fw.update_traces(texttemplate="%{text:.0f}%", textposition="outside", cliponaxis=False)
+            fw.update_layout(yaxis=dict(range=[0, max(100, float(wdf["Weight %"].max()) * 1.15)]), legend_title_text="")
+            show(tidy(fw, 400), 400)
+            zero = sorted({f"{a} ({p})" for a, p, w in wdf[["Asset", "Period", "Weight %"]].itertuples(index=False) if w < 0.5})
+            if zero:
+                st.caption("0% means the optimiser leaves that asset out of the best risk-return mix: " + ", ".join(zero) + ".")
             lines = []
             for l_, r in ok.items():
                 i = int(np.argmax(r["w"]["Max Sharpe"]))
@@ -4228,11 +4329,13 @@ def page_bank_lab():
             R_, down, dist = A_
             R_ = R_.rename(columns=lambda c: lab_name(c)[:24])
             cum = (1 + R_).cumprod() - 1
-            show(px.line(cum * 100, title="Cumulative returns % (chart.CumReturns, geometric)",
-                         labels={"value": "%", "index": "", "variable": ""}), 380)
+            fc = px.line(cum * 100, title="Cumulative returns % (chart.CumReturns, geometric)",
+                         labels={"value": "%", "index": "", "variable": ""})
+            show(tidy(fc, 400), 400)
             curve = (1 + R_).cumprod()
-            show(px.line(((curve / curve.cummax()) - 1) * 100, title="Drawdowns % (chart.Drawdown)",
-                         labels={"value": "%", "index": "", "variable": ""}), 340)
+            fd = px.line(((curve / curve.cummax()) - 1) * 100, title="Drawdowns % (chart.Drawdown)",
+                         labels={"value": "%", "index": "", "variable": ""})
+            show(tidy(fd, 360), 360)
             c1, c2 = st.columns(2)
             c1.markdown("**Downside risk (table.DownsideRisk, p = 0.95)**")
             c1.dataframe(down.rename(columns=lambda c: lab_name(c)[:24]), width="stretch")
@@ -4240,10 +4343,7 @@ def page_bank_lab():
             c2.dataframe(dist.rename(columns=lambda c: lab_name(c)[:24]), width="stretch")
             st.caption("VaR and ES are per-period returns (negative = loss). Modified = Cornish-Fisher, which adjusts "
                        "for skewness and fat tails. Kurtosis = raw moment kurtosis (3 for a normal distribution).")
-            order = R_.var().sort_values().index
-            long_ = R_[order].melt(var_name="Asset", value_name="Return")
-            show(px.box(long_, x="Return", y="Asset", orientation="h", color_discrete_sequence=[NAVY],
-                        title="Return distribution, sorted by variance (chart.Boxplot)"), 60 + 45 * len(order) + 80)
+            from itertools import combinations
             from scipy.stats import pearsonr
             cm = R_.corr()
             stars = cm.copy().astype(str)
@@ -4251,45 +4351,51 @@ def page_bank_lab():
                 for b in cm.columns:
                     pv = pearsonr(R_[a], R_[b])[1] if a != b else 0
                     stars.loc[a, b] = f"{cm.loc[a, b]:.2f}{'***' if pv < .001 else '**' if pv < .01 else '*' if pv < .05 else ''}"
-            c1, c2 = st.columns([1, 1])
-            with c1:
-                show(go.Figure(go.Heatmap(z=cm.values, x=cm.columns, y=cm.index, colorscale="RdBu", zmid=0, zmin=-1, zmax=1,
-                                          text=stars.values, texttemplate="%{text}")).update_layout(
-                    title="Correlation (chart.Correlation) · * p<.05 ** p<.01 *** p<.001"), 420)
-            with c2:
-                if R_.shape[1] <= 6:
-                    fs = px.scatter_matrix(R_, dimensions=list(R_.columns), title="Pairwise returns")
-                    fs.update_traces(diagonal_visible=False, marker=dict(size=3, color=NAVY, opacity=.4))
-                    show(fs, 420)
+            st.markdown("### How the assets move together")
+            hm = go.Figure(go.Heatmap(z=cm.values, x=list(cm.columns), y=list(cm.index), colorscale="RdBu", zmid=0, zmin=-1,
+                                      zmax=1, text=stars.values, texttemplate="%{text}", textfont=dict(size=13),
+                                      colorbar=dict(thickness=12, len=.8)))
+            hm.update_layout(title="Correlation of daily returns (chart.Correlation)", yaxis=dict(autorange="reversed"),
+                             margin=dict(t=50, l=10, r=10, b=10))
+            show(hm, 120 + 60 * len(cm))
+            st.caption("Stars show statistical significance: * p < 0.05 · ** p < 0.01 · *** p < 0.001.")
+            names_ = list(R_.columns)
+            if len(names_) >= 2:
+                st.markdown("**Pairwise returns** - pick the banks or the exact pairs you want to see")
+                c1, c2 = st.columns([1, 3])
+                how = c1.radio("Choose by", ["Banks", "Pairs"], key="pw_how" + SK)
+                if how == "Banks":
+                    pick = c2.multiselect("Banks (every pair among them is shown)", names_, default=names_[:2],
+                                          key="pw_banks" + SK)
+                    pairs = list(combinations(pick, 2))
+                else:
+                    allp = [f"{a} vs {b}" for a, b in combinations(names_, 2)]
+                    pick = c2.multiselect("Pairs", allp, default=allp[:1], key="pw_pairs" + SK)
+                    pairs = [tuple(p.split(" vs ")) for p in pick]
+                if not pairs:
+                    st.info("Choose at least two banks, or at least one pair.")
+                else:
+                    figs = pair_figures(R_, pairs)
+                    for i in range(0, len(figs), 2):
+                        cc = st.columns(2)
+                        for j, fg in enumerate(figs[i:i + 2]):
+                            with cc[j]:
+                                show(fg, 380)
             r = opt.get(pl)
             if r:
-                cl = r["cloud"]
-                f = go.Figure(go.Scatter(x=np.array(cl["vol"]) * 100, y=np.array(cl["ret"]) * 100, mode="markers",
-                                         name="Random portfolios", marker=dict(size=5, color=cl["hhi"], colorscale="Viridis",
-                                                                              showscale=True, colorbar=dict(title="HHI"))))
-                f.add_scatter(x=np.array(r["asset_vol"]) * 100, y=np.array(r["asset_mu"]) * 100, mode="markers+text",
-                              text=[lab_name(n)[:16] for n in r["names"]], textposition="top center", name="Assets",
-                              marker=dict(color=NEG, size=10))
-                s3 = r["stats"]["R-style (mean − StdDev)"]
-                f.add_scatter(x=[s3[1] * 100], y=[s3[0] * 100], mode="markers", name="R-style optimum",
-                              marker=dict(size=18, symbol="diamond", color="#C9A227", line=dict(color=NAVY, width=1)))
-                f.update_layout(title="Risk-reward of 20,000 random portfolios, coloured by concentration "
-                                      "(chart.RiskReward + chart.Concentration)", xaxis_title="StdDev % / yr", yaxis_title="Mean % / yr")
-                show(f, 460)
-                which = st.radio("Efficient frontier", ["Exact (optimiser)", "Random search (create.EfficientFrontier type='random')"],
-                                 horizontal=True, key="ef_kind")
-                fr = r["ex_front"] if which.startswith("Exact") else r["rd_front"]
-                cols_ = ["mean", "StdDev"] + [lab_name(n)[:20] for n in r["names"]]
-                FT = pd.DataFrame(fr, columns=cols_)
-                if which.startswith("Exact"):
-                    FT["mean"], FT["StdDev"] = FT["mean"] / ppy, FT["StdDev"] / np.sqrt(ppy)
-                FT.insert(2, "Mean % / yr", FT["mean"] * ppy * 100)
-                FT.insert(3, "StdDev % / yr", FT["StdDev"] * np.sqrt(ppy) * 100)
-                FT.insert(4, "Sharpe", (FT["Mean % / yr"] / 100 - rf) / (FT["StdDev % / yr"] / 100))
-                ef = FT.melt(id_vars=["StdDev % / yr"], value_vars=cols_[2:], var_name="Asset", value_name="Weight")
-                show(px.area(ef, x="StdDev % / yr", y="Weight", color="Asset", title="Weights along the frontier (chart.EF.Weights)"), 380)
-                st.markdown(f"**Efficient frontier - {len(FT)} portfolios** (summary of create.EfficientFrontier; mean and StdDev per period)")
-                st.dataframe(FT.round(4), hide_index=True, width="stretch")
+                with st.expander(f"Frontier portfolios table · {pl}"):
+                    which = st.radio("Frontier method", ["Exact (optimiser)", "Random search (create.EfficientFrontier type='random')"],
+                                     horizontal=True, key="ef_kind")
+                    fr = r["ex_front"] if which.startswith("Exact") else r["rd_front"]
+                    cols_ = ["mean", "StdDev"] + [lab_name(n)[:20] for n in r["names"]]
+                    FT = pd.DataFrame(fr, columns=cols_)
+                    if which.startswith("Exact"):
+                        FT["mean"], FT["StdDev"] = FT["mean"] / ppy, FT["StdDev"] / np.sqrt(ppy)
+                    FT.insert(2, "Mean % / yr", FT["mean"] * ppy * 100)
+                    FT.insert(3, "StdDev % / yr", FT["StdDev"] * np.sqrt(ppy) * 100)
+                    FT.insert(4, "Sharpe", (FT["Mean % / yr"] / 100 - rf) / (FT["StdDev % / yr"] / 100))
+                    st.caption(f"{len(FT)} portfolios along the frontier (summary of create.EfficientFrontier; mean and StdDev per period).")
+                    st.dataframe(FT.round(4), hide_index=True, width="stretch")
 
     # ---------- ARDL ----------
     ardl = {}
@@ -4338,20 +4444,22 @@ def page_bank_lab():
             bk = by_name.get(c2.selectbox("Detail: asset", list(by_name), key="ardl_db" + SK), banks[0])
             r = ardl.get((pl, bk), {})
             if r and "error" not in r:
-                m = st.columns(4)
-                m[0].metric("Model", r["order"])
-                m[1].metric("R² levels / short-run", f"{r['r2']:.6f} / {r.get('r2_sr', np.nan):.3f}")
-                m[2].metric("Durbin-Watson", f"{r['dw']:.2f}")
-                m[3].metric("Bounds F", f"{r['F']:.2f}" if pd.notna(r["F"]) else "—")
+                st.dataframe(pd.DataFrame([{"Model": r["order"], "Observations": r["n"],
+                                            "R² (levels)": f"{r['r2']:.6f}",
+                                            "R² (short-run)": f"{r.get('r2_sr', np.nan):.3f}",
+                                            "Durbin-Watson": f"{r['dw']:.2f}",
+                                            "Bounds F": f"{r['F']:.2f}" if pd.notna(r["F"]) else "—",
+                                            "Result": r.get("conclusion", "—")}]), hide_index=True, width="stretch")
                 c1, c2 = st.columns(2)
                 c1.markdown("**Stationarity (ADF p-values)**")
                 c1.dataframe(pd.DataFrame(r["adf"]), hide_index=True, width="stretch")
                 c2.markdown("**Coefficients**")
                 c2.dataframe(pd.DataFrame(r["coef"]), hide_index=True, width="stretch", height=300)
                 a_, f_ = _series(r["actual"]), _series(r["fitted"])
-                show(go.Figure([go.Scatter(x=a_.index, y=a_, name="Actual (log)", line=dict(color=NAVY)),
-                                go.Scatter(x=f_.index, y=f_, name="Fitted", line=dict(color=ROYAL, dash="dot"))]).update_layout(
-                    title=f"{lab_name(bk)} · {pl}: actual vs fitted"), 340)
+                fa_ = go.Figure([go.Scatter(x=a_.index, y=a_, name="Actual (log price)", line=dict(color=NAVY)),
+                                 go.Scatter(x=f_.index, y=f_, name="Fitted by ARDL", line=dict(color=ROYAL, dash="dot"))]
+                                ).update_layout(title=f"{lab_name(bk)} · {pl}: actual vs fitted")
+                show(tidy(fa_, 380), 380)
             elif r:
                 st.warning(r["error"])
 
@@ -4390,8 +4498,12 @@ def page_bank_lab():
                          "Outperformance %"]
                 st.dataframe(A_[first + [c for c in A_.columns if c not in first]], hide_index=True, width="stretch")
                 avg = A_.groupby(["Period", "Strategy"])["Sharpe"].mean().reset_index()
-                show(px.bar(avg, x="Strategy", y="Sharpe", color="Period", barmode="group", color_discrete_sequence=PCOL,
-                            title="Average Sharpe ratio across selected assets"), 360)
+                fsh = px.bar(avg, y="Strategy", x="Sharpe", color="Period", barmode="group", orientation="h",
+                             color_discrete_sequence=PCOL, text="Sharpe", title="Average Sharpe ratio across selected assets")
+                fsh.update_traces(texttemplate="%{text:.2f}", textposition="outside", cliponaxis=False)
+                fsh.update_layout(legend_title_text="", yaxis_title="", margin=dict(r=40))
+                hs = 140 + 46 * avg.Strategy.nunique()
+                show(tidy(fsh, hs), hs)
                 lines = []
                 for l_ in plabels:
                     sub = A_[A_.Period == l_]
@@ -4433,16 +4545,16 @@ def page_bank_lab():
                                       marker=dict(symbol="triangle-up", size=10, color=POS), row=i, col=1)
                         f.add_scatter(x=si, y=cl.reindex(si) * 1.015, mode="markers", name="Sell", showlegend=i == 1,
                                       marker=dict(symbol="triangle-down", size=10, color=NEG), row=i, col=1)
-                    f.update_layout(title=dict(text=f"{sg} · {pl}", y=0.995, yanchor="top"),
-                                    legend=dict(orientation="h", y=1.0, yanchor="bottom", x=1, xanchor="right"),
-                                    margin=dict(t=110))
-                    show(f, 320 * len(keys) + 80)
+                    hh = 320 * len(keys) + 130
+                    f.update_layout(title_text=f"{sg} · {pl}")
+                    f.update_annotations(font=dict(size=13, color=TEXT))      # subplot titles
+                    show(tidy(f, hh, top=130, lift_px=34), hh)
                     if view == "One asset":
                         r = algo[(pl, keys[0], sg)]
                         eq, bh = _series(r["eq"]), _series(r["bh"])
-                        show(go.Figure([go.Scatter(x=eq.index, y=eq, name="Strategy ₹", line=dict(color=ROYAL, width=2)),
-                                        go.Scatter(x=bh.index, y=bh, name="Buy & hold ₹", line=dict(color="#888", dash="dash"))]
-                                       ).update_layout(title="Growth of capital"), 300)
+                        show(tidy(go.Figure([go.Scatter(x=eq.index, y=eq, name="Strategy ₹", line=dict(color=ROYAL, width=2)),
+                                             go.Scatter(x=bh.index, y=bh, name="Buy & hold ₹", line=dict(color="#888", dash="dash"))]
+                                            ).update_layout(title="Growth of capital"), 340), 340)
                         with st.expander(f"Trade log ({len(r['trades'])} trades)"):
                             st.dataframe(pd.DataFrame(r["trades"]), hide_index=True, width="stretch")
 
@@ -4550,7 +4662,9 @@ def page_about():
         st.markdown("**Team**")
         for m_ in TEAM:
             st.markdown(f"- [{m_}]({TEAM_LINKS[m_]}) (LinkedIn)" if TEAM_LINKS.get(m_) else f"- {m_}")
-        st.markdown(f"- [{FACULTY[0]}]({FACULTY[1]}) (LinkedIn)")
+        st.markdown("**Faculty guide**")
+        card(f"<b>{FACULTY[0]}</b><br><small>Faculty guide, Financial Analytics</small><br>"
+             f"<a href='{FACULTY[1]}' target='_blank'>LinkedIn profile</a>")
     st.markdown("""
 **What InvestSim is.** A stock-market simulator: virtual money, real listed companies, real prices. Practise,
 compete on risk-adjusted returns, and learn from plain-language explanations of your own decisions.
