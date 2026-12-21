@@ -649,6 +649,57 @@ def market_status():
     return is_open, now
 
 
+def clean_panel(df, frac=0.8, min_rows=20):
+    """Line several price/return series up on common dates WITHOUT losing everything to one bad ticker.
+    A column with much less data than the best column (e.g. a Yahoo index that returns only a few days)
+    is dropped instead of wiping out every row. Returns (clean frame, list of dropped columns)."""
+    if df is None or df.empty:
+        return pd.DataFrame(), []
+    df = df.replace([np.inf, -np.inf], np.nan)
+    cnt = df.notna().sum()
+    keep = cnt[cnt >= max(min_rows, frac * cnt.max())].index
+    dropped = [c for c in df.columns if c not in keep]
+    out = df[keep].dropna()
+    if len(out) < min_rows and len(keep):                     # still too thin: keep the best-covered half
+        best = cnt[keep].sort_values(ascending=False)
+        while len(best) > 1 and len(df[best.index].dropna()) < min_rows:
+            dropped.append(best.index[-1])
+            best = best.iloc[:-1]
+        out = df[best.index].dropna()
+    return out, dropped
+
+
+def factor_model(g, s, factors):
+    """Weekly regression of each sector/index on global factors.
+    Returns betas (rows = sectors, cols = all factors; a factor without data gets 0), R², weeks used, notes."""
+    wg = g[[f for f in factors if f in g]].resample("W-FRI").last()
+    fx = wg.pct_change(fill_method=None) * 100
+    if "US 10Y yield" in wg:
+        fx["US 10Y yield"] = wg["US 10Y yield"].diff() * 100        # basis points
+    ws = s.resample("W-FRI").last().pct_change(fill_method=None) * 100
+    fx_c, f_drop = clean_panel(fx, frac=0.7)
+    use_f = [f for f in factors if f in fx_c]
+    betas, r2, n_used, s_drop = {}, {}, 0, []
+    for sec in ws.columns:
+        d = pd.concat([ws[sec], fx_c[use_f]], axis=1).dropna()
+        if len(d) < 20 or not use_f:
+            s_drop.append(sec)
+            continue
+        X = np.column_stack([np.ones(len(d)), d[use_f].values])
+        y = d[sec].values
+        b = np.linalg.lstsq(X, y, rcond=None)[0]
+        full = dict.fromkeys(factors, 0.0)
+        full.update(dict(zip(use_f, b[1:])))
+        betas[sec] = [full[f] for f in factors]
+        r2[sec] = 1 - ((y - X @ b) ** 2).sum() / max(((y - y.mean()) ** 2).sum(), 1e-12)
+        n_used = max(n_used, len(d))
+    B = pd.DataFrame(betas, index=list(factors)).T
+    notes = [f"no usable data for {', '.join(map(str, f_drop + [f for f in factors if f not in g]))}"] if (f_drop or any(f not in g for f in factors)) else []
+    if s_drop:
+        notes.append(f"skipped (too little data): {', '.join(map(str, s_drop))}")
+    return B, pd.Series(r2, dtype=float), n_used, notes
+
+
 def window_ret(df, n):
     n = min(n, len(df) - 1)
     return (df.iloc[-1] / df.iloc[-1 - n] - 1) * 100
@@ -2433,7 +2484,9 @@ def optimiser_lab():
     if len(assets) < 2:
         st.info("Choose at least 2 assets.")
         return
-    px_ = closes(tuple(assets), f"{years}y").dropna(axis=1, thresh=50).dropna()
+    px_, _gone = clean_panel(closes(tuple(assets), f"{years}y"), frac=0.8, min_rows=50)
+    if _gone:
+        st.caption(f"Left out (too little price history on Yahoo): {', '.join(_gone)}")
     if px_.shape[1] < 2 or len(px_) < 60:
         st.error("Not enough overlapping price history from Yahoo.")
         return
@@ -2763,8 +2816,9 @@ def page_sectors():
     if sel:
         n = c[sel] / c[sel].bfill().iloc[0] * 100
         show(px.line(n, title="Relative performance"), 380)
-    rets = c.pct_change().dropna()
-    rr = pd.DataFrame({"Volatility %": rets.std() * np.sqrt(252) * 100, "1Y return %": table["1Y"]})
+    rets = c.pct_change(fill_method=None)
+    vol = rets.std() * np.sqrt(252) * 100                           # each index on its own days - one gap cannot blank the chart
+    rr = pd.DataFrame({"Volatility %": vol, "1Y return %": table["1Y"]}).dropna()
     f = px.scatter(rr, x="Volatility %", y="1Y return %", text=rr.index, title="Risk vs return (1 year)")
     f.update_traces(marker=dict(size=15, color=AZURE), textposition="top center")
     show(f, 420)
@@ -2910,29 +2964,28 @@ def page_global():
                  f"<small>Indian sectors to watch: {tags(secs) if secs else '—'}</small>")
         st.caption("Sentiment uses a keyword model. News from Yahoo Finance; links open the publisher.")
     with t3:
-        if g.empty or s.empty:
-            st.error("Not enough live data.")
+        B, r2, nweeks, notes = (factor_model(g, s, list(FACTORS)) if not (g.empty or s.empty)
+                                else (pd.DataFrame(), pd.Series(dtype=float), 0, []))
+        if B.empty:
+            st.error("Not enough overlapping live data to estimate sensitivities right now - try Refresh live data.")
         else:
-            wk_g = g[list(FACTORS)].resample("W-FRI").last()
-            fx = wk_g.pct_change() * 100
-            fx["US 10Y yield"] = wk_g["US 10Y yield"].diff() * 100       # in basis points
-            wk_s = s.resample("W-FRI").last().pct_change() * 100
-            df = pd.concat([wk_s, fx], axis=1).dropna()
-            X = np.column_stack([np.ones(len(df)), df[list(FACTORS)].values])
-            betas, r2 = {}, {}
-            for sec in wk_s.columns:
-                y = df[sec].values
-                b, *_ = np.linalg.lstsq(X, y, rcond=None)
-                betas[sec] = b[1:]
-                r2[sec] = 1 - ((y - X @ b) ** 2).sum() / ((y - y.mean()) ** 2).sum()
-            B = pd.DataFrame(betas, index=list(FACTORS)).T
-            st.caption(f"Sensitivities estimated live from {len(df)} weeks of Yahoo data (regression). "
-                       "Units: % sector move per 1% factor move (US 10Y: per 1 bp).")
-            cols = st.columns(3)
-            rng_ = {"S&P 500": 20, "Brent crude": 40, "USD/INR": 10, "US 10Y yield": 100, "Shanghai": 20, "US VIX": 100}
-            unit = {"US 10Y yield": "bps"}
-            shocks = np.array([cols[k % 3].slider(f"{f} ({unit.get(f, '%')})", -float(rng_[f]), float(rng_[f]), 0.0)
-                               for k, f in enumerate(FACTORS)])
+            st.caption(f"Sensitivities estimated live from {nweeks} weeks of Yahoo data (regression). "
+                       "Units: % sector move per 1% factor move (US 10Y: per 1 bp)."
+                       + (" Note: " + "; ".join(notes) + "." if notes else ""))
+            pick = st.selectbox("Scenario", list(SCENARIOS) + ["Build my own"], key="wm_scen")
+            shock_d = dict.fromkeys(FACTORS, 0.0)
+            if pick == "Build my own":
+                cols = st.columns(3)
+                rng_ = {"S&P 500": 20, "Brent crude": 40, "USD/INR": 10, "US 10Y yield": 100, "Shanghai": 20, "US VIX": 100}
+                unit = {"US 10Y yield": "bps"}
+                for k, f in enumerate(FACTORS):
+                    shock_d[f] = cols[k % 3].slider(f"{f} ({unit.get(f, '%')})", -float(rng_[f]), float(rng_[f]), 0.0,
+                                                    key=f"wm_{f}")
+            else:
+                shock_d.update(SCENARIOS[pick])
+            shocks = np.array([shock_d[f] for f in FACTORS])
+            if not shocks.any():
+                st.info("Move at least one slider away from 0 to see the estimated impact.")
             imp = pd.Series(B.values @ shocks, index=B.index).sort_values()
             f = go.Figure(go.Bar(x=imp.values, y=imp.index, orientation="h",
                                  marker_color=[NEG if v < 0 else ROYAL for v in imp.values]))
@@ -2941,8 +2994,12 @@ def page_global():
             if ss.acct["holdings"]:
                 st.caption("Your portfolio impact ≈ Nifty 50 impact × your equity share: "
                            f"{imp.get('Nifty 50', 0):+.2f}%")
-            f = go.Figure(go.Heatmap(z=B.values, x=B.columns, y=B.index, colorscale="RdBu", zmid=0, texttemplate="%{z:.2f}"))
-            f.update_layout(title="Live sensitivity matrix")
+            Bd = B.copy()
+            if "US 10Y yield" in Bd:                                    # per 1 bp is tiny - show per 10 bp
+                Bd["US 10Y yield"] = Bd["US 10Y yield"] * 10
+                Bd = Bd.rename(columns={"US 10Y yield": "US 10Y yield (per 10 bp)"})
+            f = go.Figure(go.Heatmap(z=Bd.values, x=Bd.columns, y=Bd.index, colorscale="RdBu", zmid=0, texttemplate="%{z:.2f}"))
+            f.update_layout(title="Live sensitivity matrix (% sector move per 1% factor move)")
             show(f, 450)
             st.dataframe(pd.Series(r2, name="R² (share of moves explained)").round(2).to_frame().T, width="stretch")
     with t4:
@@ -3411,16 +3468,12 @@ def factor_betas():
     g = closes(tuple(FACTORS.values()), "2y").rename(columns={v: k for k, v in FACTORS.items()})
     s = closes(tuple(SECTOR_IDX.values()) + ("^NSEI",), "2y").rename(
         columns={**{v: k for k, v in SECTOR_IDX.items()}, "^NSEI": "Nifty 50"})
-    if g.empty or s.empty or any(f not in g for f in FACTORS):
-        return pd.DataFrame()
-    wg = g[list(FACTORS)].resample("W-FRI").last()
-    fx = wg.pct_change() * 100
-    fx["US 10Y yield"] = wg["US 10Y yield"].diff() * 100
-    ws = s.resample("W-FRI").last().pct_change() * 100
-    df = pd.concat([ws, fx], axis=1).dropna()
-    X = np.column_stack([np.ones(len(df)), df[list(FACTORS)].values])
-    B = {c: np.linalg.lstsq(X, df[c].values, rcond=None)[0][1:] for c in ws.columns}
-    return pd.DataFrame(B, index=list(FACTORS)).T
+    if g.empty or s.empty:
+        raise _NoData                                               # do not cache a failed download
+    B, _, n, _ = factor_model(g, s, list(FACTORS))
+    if B.empty or n < 20 or "Nifty 50" not in B.index:
+        raise _NoData
+    return B
 
 
 def fifo_holding_days(txns):
@@ -3612,7 +3665,10 @@ def coach_mistakes(A, hdf):
 
 
 def coach_scenarios(hdf):
-    B = factor_betas()
+    try:
+        B = factor_betas()
+    except _NoData:
+        B = pd.DataFrame()
     if B.empty:
         st.error("Not enough live data to estimate scenario effects right now.")
         return
@@ -4246,7 +4302,7 @@ def page_bank_lab():
         return closes_range(banks, s_, e_).loc[s_:e_]
 
     def rets_for(s_, e_):
-        px_ = prices_for(s_, e_).dropna(axis=1, thresh=12).dropna()
+        px_ = clean_panel(prices_for(s_, e_), frac=0.8, min_rows=12)[0]
         return px_.pct_change().dropna()
 
     t = st.tabs(["📐 Portfolio optimisation", "📈 ARDL model", "⚙️ Algorithmic trading", "🗂️ Project data & ML", "⬇️ Export"])
