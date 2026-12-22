@@ -13,6 +13,7 @@ Educational only. Not investment advice.
 """
 import ast
 import base64
+import html
 import json
 import math
 from pathlib import Path
@@ -21,6 +22,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from plotly.subplots import make_subplots
 
 st.set_page_config(page_title="Moneytree", page_icon="🪷", layout="wide", initial_sidebar_state="collapsed")
 ss = st.session_state
@@ -28,7 +30,27 @@ ss = st.session_state
 # ------------------------------------------------------------------ theme
 GREEN, DEEP, MINT, LIGHT = "#2E9E5B", "#1F5A3A", "#D5EFD9", "#EAF6EC"
 PINK, BLUSH, PETAL = "#E75A8A", "#FDE7EF", "#F7B5CC"
-GOLDC, TXT, MUTED = "#E0A93B", "#1E3A2B", "#5E7A6A"
+GOLDC, TXT, MUTED = "#E0A93B", "#111111", "#111111"          # all reading text is black
+
+
+def force_light():
+    """Keep the app light even when the visitor's laptop or browser is in dark mode (dark mode turned the text near-white)."""
+    want = {"theme.base": "light", "theme.primaryColor": GREEN, "theme.backgroundColor": "#FFFFFF",
+            "theme.secondaryBackgroundColor": "#F1F8F2", "theme.textColor": TXT}
+    try:
+        from streamlit import config as _cfg
+        if all(_cfg.get_option(k) == v for k, v in want.items()):
+            return
+        for k, v in want.items():
+            _cfg.set_option(k, v)
+    except Exception:
+        return                                                # the CSS below still keeps the text black
+    if not ss.get("_themed"):
+        ss["_themed"] = True
+        st.rerun()                                            # send the light theme to this visitor straight away
+
+
+force_light()
 ASSETS = ["Equity", "Debt", "Gold", "Mutual funds"]
 A_HI = {"Equity": "इक्विटी", "Debt": "डेट", "Gold": "सोना", "Mutual funds": "म्यूचुअल फंड"}
 A_COL = {"Equity": GREEN, "Debt": "#86CBAE", "Gold": GOLDC, "Mutual funds": PINK}
@@ -45,29 +67,29 @@ REGS = {"USD/INR": "INR=X", "Brent crude": "BZ=F", "US 10Y yield": "^TNX"}
 CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap');
-html, body, [class*="css"], .stApp { font-family: 'Poppins', system-ui, sans-serif; color: #1E3A2B; }
+html, body, [class*="css"], .stApp { font-family: 'Poppins', system-ui, sans-serif; color: #111111; }
 .stApp { background: radial-gradient(1200px 500px at 85% -5%, #FDE7EF 0%, rgba(253,231,239,0) 60%),
          radial-gradient(900px 500px at -5% 10%, #D5EFD9 0%, rgba(213,239,217,0) 60%),
          linear-gradient(180deg, #F3FAF4 0%, #FFFFFF 55%, #FFF7FA 100%); }
 header[data-testid="stHeader"] { display: none !important; }
 #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stSidebar"], [data-testid="collapsedControl"] { display: none !important; }
 .block-container { max-width: 1080px; padding-top: 1.6rem; padding-bottom: 4rem; }
-h1, h2, h3, h4 { color: #1F5A3A; font-weight: 600; letter-spacing: -0.2px; }
+h1, h2, h3, h4 { color: #111111; font-weight: 600; letter-spacing: -0.2px; }
 .mt-card, .bw-card { background: #fff; border: 1px solid #D5EFD9; border-radius: 20px; padding: 18px 20px; margin: 8px 0 14px;
          box-shadow: 0 6px 22px rgba(46,158,91,.08); }
 .mt-card.pink { background: linear-gradient(135deg, #FFF 0%, #FDE7EF 100%); border-color: #F7B5CC; }
 .mt-card.green { background: linear-gradient(135deg, #FFF 0%, #EAF6EC 100%); }
 .bw-banner { background: linear-gradient(120deg, #2E9E5B, #6CC38B 60%, #F7B5CC); color: #fff; border-radius: 22px; padding: 18px 24px; margin-bottom: 14px; }
 .bw-banner h2 { color: #fff; margin: 0; } .bw-banner p { margin: 2px 0 0; opacity: .95; }
-.bw-tag { background: #EAF6EC; color: #1F5A3A; border-radius: 99px; padding: 2px 10px; margin-right: 6px; font-size: .78rem; }
+.bw-tag { background: #EAF6EC; color: #111111; border-radius: 99px; padding: 2px 10px; margin-right: 6px; font-size: .78rem; }
 .mt-metric { background: #fff; border: 1px solid #D5EFD9; border-radius: 18px; padding: 14px 16px; box-shadow: 0 6px 18px rgba(46,158,91,.07); height: 100%; }
-.mt-metric .l { font-size: .78rem; color: #5E7A6A; text-transform: uppercase; letter-spacing: .6px; }
-.mt-metric .v { font-size: 1.65rem; font-weight: 700; color: #1F5A3A; line-height: 1.25; }
-.mt-metric .v.pk { color: #D94F87; }
-.mt-metric .s { font-size: .82rem; color: #5E7A6A; }
+.mt-metric .l { font-size: .78rem; color: #111111; text-transform: uppercase; letter-spacing: .6px; }
+.mt-metric .v { font-size: 1.65rem; font-weight: 700; color: #111111; line-height: 1.25; }
+.mt-metric:has(.v.pk) { background: linear-gradient(135deg, #FFF 0%, #FDE7EF 100%); border-color: #F7B5CC; }
+.mt-metric .s { font-size: .82rem; color: #111111; }
 .mt-why { border-left: 4px solid #E75A8A; background: #FFF7FA; border-radius: 10px; padding: 10px 14px; margin: 8px 0; font-size: .92rem; }
 .mt-pill { display: inline-block; padding: 3px 12px; border-radius: 99px; font-size: .78rem; font-weight: 600; }
-.mt-pill.ok { background: #D5EFD9; color: #1F5A3A; } .mt-pill.mid { background: #FFF1D6; color: #8A5A00; } .mt-pill.bad { background: #FDE7EF; color: #B5336A; }
+.mt-pill.ok { background: #D5EFD9; color: #111111; } .mt-pill.mid { background: #FFF1D6; color: #8A5A00; } .mt-pill.bad { background: #FDE7EF; color: #B5336A; }
 .mt-bar { height: 10px; background: #EAF6EC; border-radius: 99px; overflow: hidden; } .mt-bar > span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #86CBAE, #2E9E5B); }
 .mt-brand { font-size: 1.35rem; font-weight: 700; color: #1F5A3A; } .mt-brand b { color: #E75A8A; }
 .mt-hero { position: relative; text-align: center; border-radius: 34px; padding: 10px 10px 26px; overflow: hidden;
@@ -75,9 +97,9 @@ h1, h2, h3, h4 { color: #1F5A3A; font-weight: 600; letter-spacing: -0.2px; }
                        linear-gradient(180deg, #E4F5E8 0%, #F6FBF7 55%, #FFF4F8 100%); border: 1px solid #D5EFD9; }
 .mt-hero .word { font-size: 3.4rem; font-weight: 700; margin: -6px 0 0; background: linear-gradient(90deg, #1F5A3A, #2E9E5B 45%, #E75A8A);
            -webkit-background-clip: text; background-clip: text; color: transparent; }
-.mt-hero .tag { color: #3F6A52; font-size: 1.12rem; margin: 2px 0 14px; }
+.mt-hero .tag { color: #111111; font-size: 1.12rem; margin: 2px 0 14px; }
 .mt-hero img.photo { width: 100%; max-height: 430px; object-fit: cover; border-radius: 26px; }
-.mt-chip { display: inline-block; background: rgba(255,255,255,.85); border: 1px solid #D5EFD9; border-radius: 99px; padding: 6px 14px; margin: 4px; font-size: .86rem; color: #1F5A3A; }
+.mt-chip { display: inline-block; background: rgba(255,255,255,.85); border: 1px solid #D5EFD9; border-radius: 99px; padding: 6px 14px; margin: 4px; font-size: .86rem; color: #111111; }
 @keyframes glow { 0%,100% { opacity: .55; transform: scale(.96);} 50% { opacity: 1; transform: scale(1.05);} }
 @keyframes twinkle { 0%,100% { opacity: .15;} 50% { opacity: .95;} }
 @keyframes sway { 0%,100% { transform: rotate(-.8deg);} 50% { transform: rotate(.8deg);} }
@@ -85,7 +107,7 @@ h1, h2, h3, h4 { color: #1F5A3A; font-weight: 600; letter-spacing: -0.2px; }
 .mt-tw { animation: twinkle 3.2s ease-in-out infinite; }
 .mt-sway { animation: sway 7s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
 .stButton > button, .stFormSubmitButton > button { border-radius: 99px; border: 1px solid #2E9E5B; padding: .45rem 1.3rem; font-weight: 600;
-         background: #fff; color: #1F5A3A; transition: all .2s; }
+         background: #fff; color: #111111; transition: all .2s; }
 .stButton > button:hover, .stFormSubmitButton > button:hover { border-color: #E75A8A; color: #D94F87; transform: translateY(-1px); }
 .stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"], .stFormSubmitButton > button {
          background: linear-gradient(90deg, #2E9E5B, #5DBB82); color: #fff; border: none; box-shadow: 0 8px 20px rgba(46,158,91,.28); }
@@ -94,12 +116,44 @@ h1, h2, h3, h4 { color: #1F5A3A; font-weight: 600; letter-spacing: -0.2px; }
 .st-key-nav [role="radiogroup"] label { background: #fff; border: 1px solid #D5EFD9; border-radius: 99px; padding: 6px 16px; }
 .st-key-nav [role="radiogroup"] label:has(input:checked) { background: linear-gradient(90deg, #2E9E5B, #5DBB82); border-color: transparent; }
 .st-key-nav [role="radiogroup"] label:has(input:checked) p { color: #fff; font-weight: 600; }
-.st-key-nav [role="radiogroup"] label > div:first-child { display: none; }
 [data-testid="stChatMessage"] { background: #fff; border: 1px solid #D5EFD9; border-radius: 20px; padding: 12px 16px; box-shadow: 0 4px 14px rgba(46,158,91,.06); }
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) { background: #EAF6EC; border-color: #BFE3C8; }
 .stTabs [data-baseweb="tab"] { border-radius: 99px; padding: 6px 16px; }
-.stTabs [aria-selected="true"] { background: #EAF6EC; color: #1F5A3A; }
-.mt-foot { color: #5E7A6A; font-size: .78rem; text-align: center; margin-top: 26px; }
+.stTabs [aria-selected="true"] { background: #EAF6EC; }
+.mt-foot { color: #111111; font-size: .78rem; text-align: center; margin-top: 26px; }
+
+/* ---- black text everywhere, whatever theme the visitor's browser asks for ---- */
+.stApp { color-scheme: light; }
+.stApp [data-testid="stWidgetLabel"] *, .stApp [data-testid="stRadioOption"] p, .stApp [data-testid="stCheckbox"] p,
+.stApp [data-testid="stCaptionContainer"], .stApp [data-testid="stCaptionContainer"] *, .stApp [data-testid="stChatMessage"] p,
+.stApp [data-testid="stChatMessage"] li, .stApp [data-testid="stMarkdownContainer"] li, .stApp [data-testid="stExpander"] summary *,
+.stApp [data-testid="stExpander"] p, .stApp [data-testid="stAlert"] p, .stApp [data-testid="stTabs"] [role="tab"] p,
+.stApp [data-testid="stMetric"] *, .stApp [data-testid="stFileUploader"] * { color: #111111 !important; opacity: 1; }
+.stApp input, .stApp textarea, .stApp [data-baseweb="input"], .stApp [data-baseweb="base-input"], .stApp [data-baseweb="select"] > div,
+.stApp [data-testid="stNumberInputContainer"], .stApp [data-testid="stNumberInputContainer"] button {
+         background-color: #FFFFFF !important; color: #111111 !important; -webkit-text-fill-color: #111111; }
+.stApp input::placeholder { color: #555555 !important; -webkit-text-fill-color: #555555; }
+.stApp [data-testid="stForm"] { background: #fff; border: 1px solid #D5EFD9; border-radius: 20px; }
+/* menu pills: no radio dot, black text, white on the open page */
+.st-key-nav [data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]) { display: none; }
+.st-key-nav [data-testid="stRadioOption"]:hover { border-color: #2E9E5B; }
+.stApp .st-key-nav [data-testid="stRadioOption"]:has(input:checked) p { color: #fff !important; }
+.stApp .stButton > button[kind="primary"] p, .stApp .stFormSubmitButton > button p { color: #fff !important; }
+.st-key-home_top button, .st-key-home_bottom button { background: #FDE7EF; border-color: #E75A8A; color: #111111; }
+.st-key-home_bottom { margin-top: 10px; }
+.bw-banner h2, .bw-banner p { text-shadow: 0 1px 3px rgba(0,0,0,.35); }
+/* tables */
+[class*="st-key-mtc_"] { background: #fff; border: 1px solid #D5EFD9; border-radius: 20px; padding: 14px 4px 4px; gap: .2rem; box-shadow: 0 6px 22px rgba(46,158,91,.06); }
+.stApp [class*="st-key-mtc_"] [data-testid="stPlotlyChart"] { border: none; box-shadow: none; }
+.mt-ct { font-size: 1.05rem; font-weight: 600; color: #111111; padding: 0 16px 18px; line-height: 1.35; }
+.stApp [data-testid="stMultiSelect"] input, .stApp [data-testid="stSelectbox"] input { background: transparent !important; }
+.mt-tbl { overflow-x: auto; border: 1px solid #D5EFD9; border-radius: 16px; background: #fff; margin: 4px 0 12px; }
+.mt-tbl table { width: 100%; border-collapse: collapse; font-size: .9rem; color: #111111; margin: 0; }
+.mt-tbl th { background: #EAF6EC; color: #111111; text-align: left; font-weight: 600; padding: 10px 12px; border: none; border-bottom: 1px solid #D5EFD9; }
+.mt-tbl td { color: #111111; padding: 9px 12px; border: none; border-bottom: 1px solid #EEF5EF; }
+.mt-tbl tr:last-child td { border-bottom: none; }
+.mt-tbl .n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stApp [data-testid="stPlotlyChart"] { background: #fff; border: 1px solid #D5EFD9; border-radius: 20px; overflow: hidden; box-shadow: 0 6px 22px rgba(46,158,91,.06); }
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -137,14 +191,55 @@ def why(text):
     st.markdown(f'<div class="mt-why">💡 {text}</div>', unsafe_allow_html=True)
 
 
+def table(rows):
+    """Plain HTML table: always black on white, and it wraps on small screens. Numbers sit on the right."""
+    df = pd.DataFrame(rows)
+    txt = lambda v: "–" if v is None or (isinstance(v, float) and not np.isfinite(v)) else html.escape(str(v))
+    num = {c: all(txt(v)[:1] in "0123456789₹+-−–⬆⬇" for v in df[c]) for c in df.columns}
+    cls = lambda c: ' class="n"' if num[c] else ""
+    head = "".join(f"<th{cls(c)}>{html.escape(str(c))}</th>" for c in df.columns)
+    body = "".join("<tr>" + "".join(f"<td{cls(c)}>{txt(r[c])}</td>" for c in df.columns) + "</tr>" for _, r in df.iterrows())
+    st.markdown(f'<div class="mt-tbl"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>', unsafe_allow_html=True)
+
+
+FONT = "Poppins, Noto Sans Devanagari, sans-serif"
+
+
 def style(fig, h=380, legend=True):
-    fig.update_layout(height=h, margin=dict(l=10, r=10, t=88 if legend else 56, b=10), paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,.6)",
-                      font=dict(family="Poppins, sans-serif", color=TXT), showlegend=legend,
-                      title=dict(x=0, xanchor="left", y=0.98, yanchor="top"),
-                      legend=dict(orientation="h", y=1.0, yanchor="bottom", x=0))
-    fig.update_xaxes(gridcolor="#EAF6EC", zeroline=False)
-    fig.update_yaxes(gridcolor="#EAF6EC", zeroline=False)
+    fig.update_layout(template="plotly_white", height=h, margin=dict(l=20, r=30, t=88 if legend else 58, b=22), paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+                      font=dict(family=FONT, color=TXT, size=13), showlegend=legend,
+                      title=dict(x=0.02, xanchor="left", y=1, yref="container", yanchor="top", pad=dict(t=14), font=dict(size=16, color=TXT, weight=600)),
+                      legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0, font=dict(color=TXT, size=12)),
+                      hoverlabel=dict(bgcolor="#FFFFFF", bordercolor="#BFE3C8", font=dict(family=FONT, color=TXT)))
+    ax = dict(gridcolor="#E9EFEA", zeroline=False, automargin=True, tickfont=dict(color=TXT, size=12), title_font=dict(color=TXT, size=13))
+    fig.update_xaxes(**ax)
+    fig.update_yaxes(**ax)
+    fig.update_annotations(font_color=TXT)
     return fig
+
+
+def chart(fig, key, h=380, legend=True, below=False):
+    """One white card: title as normal text (so it wraps on phones and never meets the legend), then the plot."""
+    style(fig, h, legend)
+    title = fig.layout.title.text or ""
+    fig.update_layout(title_text="", margin_t=max(20, (fig.layout.margin.t or 0) - 48))
+    if below:                                                 # legend under the plot (used by the ring chart)
+        fig.update_layout(margin=dict(t=30, b=70), legend=dict(y=-0.14, yanchor="top", x=.5, xanchor="center"))
+    with st.container(key=f"mtc_{key}"):
+        st.markdown(f'<div class="mt-ct">{title}</div>', unsafe_allow_html=True)
+        st.plotly_chart(fig, width="stretch", theme=None, key=f"fig_{key}", config={"displayModeBar": False})
+
+
+def go_home():
+    if ss.get("page") in PAGES:
+        ss.last_page = ss.page                                # so "Continue" on the home page comes back here
+    if "goal_sel" in ss:
+        ss.goal_keep = list(ss.goal_sel)
+    ss.started = False
+
+
+def home_btn(key):
+    st.button(L("🏠 Home", "🏠 होम"), key=key, on_click=go_home)
 
 
 def unit(maxv):
@@ -240,6 +335,22 @@ def lab():
     keep = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign))]
     ns = {"__name__": "investsim_lib", "__file__": str(p)}
     exec(compile(ast.Module(body=keep, type_ignores=[]), str(p), "exec"), ns)
+
+    def show(fig, h=None):                                    # Bank Lab charts: same black text and clean frame as the rest of the app
+        fig.update_layout(font=dict(family=FONT, color=TXT), title_font=dict(color=TXT, size=16), legend_font_color=TXT, paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+                          hoverlabel=dict(bgcolor="#FFFFFF", font_color=TXT))
+        fig.update_xaxes(tickfont_color=TXT, title_font_color=TXT, gridcolor="#E9EFEA", automargin=True)
+        fig.update_yaxes(tickfont_color=TXT, title_font_color=TXT, gridcolor="#E9EFEA", automargin=True)
+        if (fig.layout.legend.y or 0) < 0:                    # legend under the plot: leave room for the axis title
+            fig.update_layout(legend_y=-0.24, margin_b=150)
+        mg = fig.layout.margin
+        fig.update_layout(margin=dict(l=max(mg.l or 0, 20), r=max(mg.r or 0, 26), b=max(mg.b or 0, 22)))
+        if h:
+            fig.update_layout(height=h)
+        st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False})
+    ns["show"] = show
+    ns["TEXT"] = ns["MUTED"] = TXT
+    ns["pio"].templates["investsim"].layout.colorway = [DEEP, PINK, GOLDC, "#3B7DD8", "#8E6BBF", "#5DBB82", "#C2542D", "#5B6575"]   # clearly different lines
     return ns
 
 
@@ -762,7 +873,7 @@ def page_you():
 
 def goals_input(q, a):
     kids = a.get("dependents", 0) > 0 or "children" in a.get("marital", "")
-    ss.setdefault("goal_sel", ["emergency", "retire", "home", "trip", "wealth"] + (["edu"] if kids else []))
+    ss.setdefault("goal_sel", ss.pop("goal_keep", None) or ["emergency", "retire", "home", "trip", "wealth"] + (["edu"] if kids else []))
     keys = list(GOALS)
     sel = st.multiselect(L("Your goals (5 to 8)", "आपके लक्ष्य (5 से 8)"), keys, key="goal_sel", format_func=gname, max_selections=8)
     vals = ss.setdefault("goal_vals", {})
@@ -851,14 +962,34 @@ def page_risk():
         why(L(f"Moneytree replays your savings month by month and asks: what is the smallest yearly return that pays every goal on its due date? The answer is {pct(max(P['r_req'], 0))}. "
               f"A lower target means less risk is needed, so the optimiser aims for exactly that, not more.",
               f"Moneytree आपकी बचत को महीने-दर-महीने चलाकर पूछता है: हर लक्ष्य को समय पर पूरा करने के लिए सबसे छोटा सालाना रिटर्न क्या है? उत्तर {pct(max(P['r_req'], 0))} है। कम लक्ष्य यानी कम रिस्क।"))
-    gdf = pd.DataFrame([dict(Goal=gname(g["key"]), Year=int(g["years"]), Cost=g["fv"]) for g in sorted(P["goals"], key=lambda g: g["years"])])
-    fig = go.Figure(go.Bar(y=gdf["Goal"], x=gdf["Cost"], orientation="h", marker_color=[PINK if y <= 3 else GOLDC if y <= 7 else GREEN for y in gdf["Year"]],
-                           text=[f"{inr(c)} in {y}y" for c, y in zip(gdf["Cost"], gdf["Year"])], textposition="outside", cliponaxis=False))
-    fig.update_layout(title=L("What each goal will cost on its date (with inflation, log scale)", "हर लक्ष्य की तय तारीख़ पर लागत (महंगाई सहित, लॉग स्केल)"))
-    fig.update_xaxes(visible=False, type="log", range=[np.log10(max(1, gdf["Cost"].min()) / 2), np.log10(gdf["Cost"].max() * 6)])
-    fig.update_yaxes(autorange="reversed")
-    st.plotly_chart(style(fig, 360, False), width="stretch")
-    st.caption(L("Pink: within 3 years · Gold: 3 to 7 years · Green: over 7 years", "गुलाबी: 3 साल के भीतर · सुनहरा: 3 से 7 साल · हरा: 7 साल से ज़्यादा"))
+    gs = sorted(P["goals"], key=lambda g: g["years"], reverse=True)
+    gs = [g for g in gs if g["fv"] > 0]
+    fig = go.Figure()
+    for lo, hi, col, nm in ((0, 3, PINK, L("Within 3 years", "3 साल के भीतर")), (3, 7, GOLDC, L("3 to 7 years", "3 से 7 साल")), (7, 99, GREEN, L("Over 7 years", "7 साल से ज़्यादा"))):
+        sub = [g for g in gs if lo < g["years"] <= hi]
+        if not sub:
+            continue
+        ys = [gname(g["key"]) for g in sub]
+        lx, ly = [], []
+        for g, y in zip(sub, ys):
+            lx += [g["amount"], g["fv"], None]
+            ly += [y, y, None]
+        fig.add_trace(go.Scatter(x=lx, y=ly, mode="lines", line=dict(color=col, width=5), opacity=.45, showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=[g["amount"] for g in sub], y=ys, mode="markers", marker=dict(size=13, color="#fff", line=dict(color=col, width=3)), showlegend=False,
+                                 customdata=[inr(g["amount"]) for g in sub], hovertemplate="%{y}<br>" + L("Today", "आज") + ": %{customdata}<extra></extra>"))
+        fig.add_trace(go.Scatter(x=[g["fv"] for g in sub], y=ys, mode="markers+text", marker=dict(size=17, color=col), name=nm, cliponaxis=False,
+                                 text=[f"  <b>{inr(g['fv'])}</b> {L('in', 'में')} {g['years']}y" for g in sub], textposition="middle right", textfont=dict(color=TXT, size=13),
+                                 customdata=[[inr(g["fv"]), inr(g["amount"])] for g in sub],
+                                 hovertemplate="%{y}<br>" + L("On its date", "तय तारीख़ पर") + ": %{customdata[0]}<br>" + L("Today", "आज") + ": %{customdata[1]}<extra></extra>"))
+    if gs:
+        fig.update_layout(title=L("What each goal costs: today and on its date", "हर लक्ष्य की लागत: आज और तय तारीख़ पर"))
+        lo_, hi_ = min(max(1, min(g["amount"], g["fv"])) for g in gs) / 1.8, max(g["fv"] for g in gs) * 6
+        tk = [10 ** e for e in range(3, 10) if lo_ <= 10 ** e <= hi_]
+        fig.update_xaxes(type="log", range=[np.log10(lo_), np.log10(hi_)], tickvals=tk, ticktext=[inr(t).replace(".00", "") for t in tk])
+        fig.update_yaxes(categoryorder="array", categoryarray=[gname(g["key"]) for g in gs], showgrid=False)
+        chart(fig, "cost", 90 + 52 * len(gs))
+        st.caption(L("Hollow dot = cost today. Solid dot = cost on its date, after inflation. Each step on the scale is 10 times the one before, so small and large goals fit on one chart.",
+                     "खाली बिंदु = आज की लागत। भरा बिंदु = महंगाई के बाद तय तारीख़ पर लागत। स्केल का हर कदम पिछले से 10 गुना है, ताकि छोटे और बड़े लक्ष्य एक चार्ट में दिखें।"))
     nxt_btn(L("Next: see my portfolio ➜", "आगे: मेरा पोर्टफोलियो ➜"), "portfolio", "n_risk")
 
 
@@ -887,17 +1018,17 @@ def page_portfolio():
     st.markdown("")
     c1, c2 = st.columns([2, 3])
     with c1:
-        fig = go.Figure(go.Pie(labels=[L(x, A_HI[x]) for x in ASSETS], values=[round(x * 100, 1) for x in w], hole=.62, sort=False, marker=dict(colors=[A_COL[x] for x in ASSETS], line=dict(color="#fff", width=3)),
-                               textinfo="percent", textfont=dict(size=14)))
-        fig.add_annotation(text=f"<b>{pct(s['ret'], 1)}</b><br><span style='font-size:11px'>{L('expected / yr', 'अपेक्षित / वर्ष')}</span>", showarrow=False, font=dict(size=20, color=DEEP))
+        fig = go.Figure(go.Pie(labels=[L(x, A_HI[x]) for x in ASSETS], values=[round(x * 100, 1) for x in w], hole=.6, sort=False, marker=dict(colors=[A_COL[x] for x in ASSETS], line=dict(color="#fff", width=3)),
+                               text=[f"{x:.0%}" for x in w], texttemplate="<b>%{text}</b>", textposition="outside", textfont=dict(size=15, color=TXT), hovertemplate="%{label}: %{text}<extra></extra>"))
+        fig.add_annotation(text=f"<b>{pct(s['ret'], 1)}</b><br><span style='font-size:11px'>{L('expected / yr', 'अपेक्षित / वर्ष')}</span>", showarrow=False, font=dict(size=20, color=TXT))
         fig.update_layout(title=L("Where your money would sit", "आपका पैसा कहाँ रहेगा"))
-        st.plotly_chart(style(fig, 360, True), width="stretch")
+        chart(fig, "mix", 370, below=True)
     with c2:
         rows = []
         for i, x in enumerate(ASSETS):
             rows.append({L("Asset class", "एसेट क्लास"): L(x, A_HI[x]), L("Share", "हिस्सा"): f"{w[i]:.0%}", L("Monthly SIP", "मासिक SIP"): inr(P["sip_split"][i]),
                          L("Today's investments", "आज के निवेश"): inr(P["c0"] * w[i]), L("Expected return", "अपेक्षित रिटर्न"): pct(P["mu"][i])})
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        table(rows)
         st.caption(L("SIP = the monthly amount the plan routes to each asset. Existing investments are shown at the same mix.",
                      "SIP = योजना हर एसेट में जो मासिक राशि भेजती है। मौजूदा निवेश भी इसी अनुपात में दिखाए गए हैं।"))
         card(f"<b>SIP & SWP</b><br>• <b>SIP</b>: {L('how you put money in. Monthly, so you buy at many prices.', 'पैसा डालने का तरीका। हर महीने, ताकि आप कई भावों पर खरीदें।')} "
@@ -928,7 +1059,7 @@ def page_portfolio():
                      "ARDL": (f"{ar.get('conclusion', '-')} · {ar.get('tilt', 0):+.1%}" if ar else "-"),
                      L("Algo trend", "ऐल्गो ट्रेंड"): ("⬆ Up" if up else "⬇ Down") if up is not None else "-",
                      L("Final expected", "अंतिम अपेक्षित"): pct(P["mu"][i])})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    table(rows)
     st.caption(L("Final expected return = 50% own history + 50% long-run India estimate, then adjusted by the ARDL view and the trend signal. This avoids trusting one lucky or unlucky stretch.",
                  "अंतिम अपेक्षित रिटर्न = 50% अपना इतिहास + 50% लंबी अवधि का भारत अनुमान, फिर ARDL और ट्रेंड संकेत से समायोजित। इससे एक अच्छे या बुरे दौर पर भरोसा नहीं होता।"))
     down = [x for x in ASSETS if M["algo"].get(x, {}).get("up") is False and w[ASSETS.index(x)] > 0.05]
@@ -968,27 +1099,48 @@ def page_plan():
                      L("Money bucket", "पैसे का बकेट"): {"Safe": L("Safe (debt)", "सुरक्षित (डेट)"), "Balanced": L("Balanced", "संतुलित"), "Growth": L("Growth", "ग्रोथ")}[g["bucket"]],
                      L("SIP for 80% odds", "80% संभावना के लिए SIP"): inr(g["need"]), L("SIP planned", "योजना का SIP"): inr(g["planned"]),
                      L("Chance", "संभावना"): f"{g['prob']:.0%}"})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    table(rows)
     why(L("Buckets: goals within 3 years sit in safe debt, so a market fall cannot hit them. Goals over 7 years use the full growth mix. In between, half and half. This is why one portfolio can serve many goals.",
           "बकेट: 3 साल के भीतर के लक्ष्य सुरक्षित डेट में रहते हैं ताकि बाज़ार गिरावट का असर न पड़े। 7 साल से ज़्यादा वाले पूरे ग्रोथ मिश्रण में। बीच वाले आधे-आधे।"))
     sel = st.selectbox(L("See how a goal could play out", "देखें कि कोई लक्ष्य कैसे बन सकता है"), range(len(P["goals"])), format_func=lambda i: gname(P["goals"][i]["key"]))
     g = P["goals"][sel]
     path = mc_acc(g["r_b"], g["s_b"], g["months"], g["planned"], g["c0"], n=1000)
-    x = np.arange(g["months"] + 1) / 12
-    p10, p50, p90 = (np.percentile(path, q, axis=0) for q in (10, 50, 90))
+    short = g["years"] <= 3                                   # short goals read better in months
+    x = np.arange(g["months"] + 1) / (1 if short else 12)
+    p10, p25, p50, p75, p90 = (np.percentile(path, q, axis=0) for q in (10, 25, 50, 75, 90))
+    put_in = g["c0"] + g["planned"] * np.arange(g["months"] + 1)
     dv, un = unit(max(p90.max(), g["fv"]))
+    ht = "₹%{y:.2f}" + {1e7: " Cr", 1e5: " L"}.get(dv, "")
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=x, y=p90 / dv, line=dict(width=0), showlegend=False, hoverinfo="skip"))
-    fig.add_trace(go.Scatter(x=x, y=p10 / dv, fill="tonexty", fillcolor="rgba(46,158,91,.18)", line=dict(width=0), name=L("Likely range (10–90%)", "संभावित दायरा (10–90%)")))
-    fig.add_trace(go.Scatter(x=x, y=p50 / dv, line=dict(color=GREEN, width=3), name=L("Middle case", "बीच का परिदृश्य")))
-    fig.add_hline(y=g["fv"] / dv, line=dict(color=PINK, dash="dash"), annotation_text=f"{L('Target', 'लक्ष्य')} {inr(g['fv'])}", annotation_position="top left")
-    fig.update_layout(title=f"{gname(g['key'])}: {L('chance of reaching target', 'लक्ष्य तक पहुँचने की संभावना')} {g['prob']:.0%}", xaxis_title=L("Years", "वर्ष"), yaxis_title=un)
-    st.plotly_chart(style(fig, 380), width="stretch")
-    st.markdown(f"**{L('Where each month’s SIP goes', 'हर महीने का SIP कहाँ जाता है')}**")
-    sp = np.array(P["sip_split"])
-    fig = go.Figure(go.Bar(x=[L(x, A_HI[x]) for x in ASSETS], y=sp, marker_color=[A_COL[x] for x in ASSETS], text=[inr(v) for v in sp], textposition="outside", cliponaxis=False))
-    fig.update_yaxes(visible=False)
-    st.plotly_chart(style(fig, 300, False), width="stretch")
+    for lo, hi, op, nm in ((p10, p90, .16, L("8 in 10 markets", "10 में से 8 बाज़ार")), (p25, p75, .30, L("Middle half of markets", "बीच के आधे बाज़ार"))):
+        fig.add_trace(go.Scatter(x=x, y=hi / dv, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=x, y=lo / dv, mode="lines", fill="tonexty", fillcolor=f"rgba(46,158,91,{op})", line=dict(width=0), name=nm, hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=x, y=put_in / dv, mode="lines", line=dict(color="#555555", width=2, dash="dot"), name=L("Money you put in", "आपका डाला पैसा"), hovertemplate=ht))
+    fig.add_trace(go.Scatter(x=x, y=p50 / dv, mode="lines", line=dict(color=DEEP, width=3.5), name=L("Middle case", "बीच का परिदृश्य"), hovertemplate=ht))
+    fig.add_trace(go.Scatter(x=[x[-1]], y=[p50[-1] / dv], mode="markers", marker=dict(size=11, color=DEEP, line=dict(color="#fff", width=2)), showlegend=False, hoverinfo="skip"))
+    fig.add_hline(y=g["fv"] / dv, line=dict(color=PINK, dash="dash", width=2.5), annotation_text=f"<b>{L('Target', 'लक्ष्य')} {inr(g['fv'])}</b>", annotation_position="top left")
+    fig.update_layout(title=f"{gname(g['key'])}: {L('chance of reaching target', 'लक्ष्य तक पहुँचने की संभावना')} {g['prob']:.0%}", hovermode="x unified",
+                      xaxis_title=L("Months from now", "अब से महीने") if short else L("Years from now", "अब से वर्ष"), yaxis_title=un)
+    fig.update_xaxes(range=[0, x[-1] * 1.02], dtick=(3 if g["months"] > 12 else 1) if short else None)
+    fig.update_yaxes(range=[0, max(p90.max(), g["fv"]) / dv * 1.14])
+    chart(fig, "goal", 400)
+    st.caption(L(f"Middle case at the end: {inr(p50[-1])}. You put in {inr(put_in[-1])} (today's savings for this goal plus the SIP).",
+                 f"अंत में बीच का परिदृश्य: {inr(p50[-1])}। आपका डाला पैसा {inr(put_in[-1])} (इस लक्ष्य की मौजूदा बचत और SIP)।"))
+    sip_goals = [q for q in sorted(P["goals"], key=lambda q: q["years"], reverse=True) if q["planned"] >= 1]
+    if sip_goals:
+        fig = go.Figure()
+        tot = [q["planned"] for q in sip_goals]
+        for i, x_ in enumerate(ASSETS):
+            v = [q["planned"] * q["mix"][i] for q in sip_goals]
+            if sum(v) < 1:
+                continue
+            fig.add_trace(go.Bar(y=[gname(q["key"]) for q in sip_goals], x=v, orientation="h", name=f"{L(x_, A_HI[x_])} {inr(P['sip_split'][i])}", marker=dict(color=A_COL[x_], line=dict(color="#fff", width=1.5)),
+                                 customdata=[inr(k) for k in v], hovertemplate="%{y}<br>" + L(x_, A_HI[x_]) + ": %{customdata}<extra></extra>"))
+        fig.add_trace(go.Scatter(y=[gname(q["key"]) for q in sip_goals], x=tot, mode="text", text=[f"  <b>{inr(t)}</b>" for t in tot], textposition="middle right", textfont=dict(color=TXT, size=13),
+                                 showlegend=False, hoverinfo="skip", cliponaxis=False))
+        fig.update_layout(barmode="stack", bargap=.38, title=L("Where each month’s SIP goes", "हर महीने का SIP कहाँ जाता है"), legend_traceorder="normal")
+        fig.update_xaxes(visible=False, range=[0, max(tot) * 1.18])
+        chart(fig, "sip", 90 + 46 * len(sip_goals))
     st.markdown(f"#### 💧 {L('SWP: income from your savings', 'SWP: बचत से आमदनी')}")
     sw = P["swp"]
     if sw is None:
@@ -1020,14 +1172,28 @@ def page_plan():
         wd = np.array(wd).T
         full = np.hstack([path, wd])
         xs = np.arange(full.shape[1]) / 12 + ss.answers["age"]
-        dv, un = unit(float(np.percentile(full, 90, axis=0).max()))
+        q10, q25, q50, q75 = (np.percentile(full, q, axis=0) for q in (10, 25, 50, 75))
+        dv, un = unit(float(q75.max()))
+        ht = "₹%{y:.2f}" + {1e7: " Cr", 1e5: " L"}.get(dv, "")
+        top, age0 = float(q75.max()) / dv * 1.16, ss.answers["age"]
         fig = go.Figure()
-        fig.add_trace(go.Scatter(x=xs, y=np.percentile(full, 90, axis=0) / dv, line=dict(width=0), showlegend=False, hoverinfo="skip"))
-        fig.add_trace(go.Scatter(x=xs, y=np.percentile(full, 10, axis=0) / dv, fill="tonexty", fillcolor="rgba(231,90,138,.15)", line=dict(width=0), name=L("Likely range", "संभावित दायरा")))
-        fig.add_trace(go.Scatter(x=xs, y=np.percentile(full, 50, axis=0) / dv, line=dict(color=PINK, width=3), name=L("Middle case", "बीच का परिदृश्य")))
-        fig.add_vline(x=sw["retire_age"], line=dict(color=GREEN, dash="dot"), annotation_text=L("retire", "रिटायर"))
-        fig.update_layout(title=L("Savings grow with SIP, then fund the SWP", "SIP से बचत बढ़ती है, फिर SWP चलता है"), xaxis_title=L("Age", "आयु"), yaxis_title=un)
-        st.plotly_chart(style(fig, 380), width="stretch")
+        fig.add_vrect(x0=age0, x1=sw["retire_age"], fillcolor="#EAF6EC", opacity=.7, line_width=0, layer="below")
+        fig.add_vrect(x0=sw["retire_age"], x1=xs[-1], fillcolor="#FFF4F8", opacity=1, line_width=0, layer="below")
+        fig.add_trace(go.Scatter(x=xs, y=q75 / dv, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=xs, y=q25 / dv, mode="lines", fill="tonexty", fillcolor="rgba(231,90,138,.25)", line=dict(width=0), name=L("Middle half of markets", "बीच के आधे बाज़ार"), hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=xs, y=q10 / dv, mode="lines", line=dict(color="#555555", width=2, dash="dot"), name=L("Poor case (1 in 10 is worse)", "कमज़ोर परिदृश्य (10 में से 1 इससे बुरा)"), hovertemplate=ht))
+        fig.add_trace(go.Scatter(x=xs, y=q50 / dv, mode="lines", line=dict(color=PINK, width=3.5), name=L("Middle case", "बीच का परिदृश्य"), hovertemplate=ht))
+        i_r = int(sw["years_to_ret"] * 12)
+        fig.add_trace(go.Scatter(x=[sw["retire_age"]], y=[q50[i_r] / dv], mode="markers", marker=dict(size=12, color=PINK, line=dict(color="#fff", width=2)), showlegend=False, hoverinfo="skip"))
+        fig.add_vline(x=sw["retire_age"], line=dict(color=DEEP, dash="dot", width=2))
+        if sw["years_to_ret"] >= 8:
+            fig.add_annotation(x=(age0 + sw["retire_age"]) / 2, y=top * .95, text=f"<b>{L('Saving years (SIP)', 'बचत के साल (SIP)')}</b>", showarrow=False)
+        fig.add_annotation(x=(sw["retire_age"] + xs[-1]) / 2, y=top * .95, text=f"<b>{L('Income years (SWP)', 'आमदनी के साल (SWP)')}</b>", showarrow=False)
+        fig.update_layout(title=L("Savings grow with SIP, then fund the SWP", "SIP से बचत बढ़ती है, फिर SWP चलता है"), xaxis_title=L("Your age", "आपकी आयु"), yaxis_title=un, hovermode="x unified")
+        fig.update_xaxes(range=[age0, xs[-1]], hoverformat=".0f")
+        fig.update_yaxes(range=[0, top])
+        chart(fig, "swp", 400)
+        st.caption(L("Amounts are in future rupees, so they look large. The best quarter of markets goes above the pink band.", "रकम भविष्य के रुपयों में है, इसलिए बड़ी दिखती है। सबसे अच्छे एक-चौथाई बाज़ार गुलाबी पट्टी से ऊपर जाते हैं।"))
     nxt_btn(L("Next: see how the models decided ➜", "आगे: मॉडलों ने कैसे तय किया ➜"), "models", "n_plan")
 
 
@@ -1044,28 +1210,61 @@ def page_models():
     with t1:
         fr = P["frontier"]
         fig = go.Figure()
+        vols = np.sqrt(np.diag(M["cov"])) * 100
+        mus = np.array(P["mu"]) * 100
+        s, m_, cap = P["stat_core"], P["stat_min"], P["rp"]["vol_cap"] * 100
+        xmax = max(cap, vols.max(), max([v * 100 for v, _ in fr] or [0])) * 1.14
+        ally = np.r_[mus, [r * 100 for _, r in fr], s["ret"] * 100]
+        pad = max(float(np.ptp(ally)) * .2, .8)
+        yr = [float(ally.min()) - pad, float(ally.max()) + pad]
+        fig.add_vrect(x0=cap, x1=xmax, fillcolor="#FDE7EF", opacity=.75, line_width=0, layer="below")
+        fig.add_vline(x=cap, line=dict(color=PINK, dash="dash", width=2))
+        fig.add_annotation(x=(cap + xmax) / 2, y=(yr[0] + yr[1]) / 2, textangle=-90, text=f"{L('Your risk limit', 'आपकी रिस्क सीमा')} {cap:.0f}%", showarrow=False)
+        ht = L("Risk", "रिस्क") + " %{x:.1f}%<br>" + L("Return", "रिटर्न") + " %{y:.1f}%<extra>%{fullData.name}</extra>"
         if fr:
-            fig.add_trace(go.Scatter(x=[v * 100 for v, _ in fr], y=[r * 100 for _, r in fr], mode="lines", line=dict(color=GREEN, width=3), name=L("Best mixes within your limits", "आपकी सीमाओं में सबसे अच्छे मिश्रण")))
-        vols = np.sqrt(np.diag(M["cov"]))
+            fig.add_trace(go.Scatter(x=[v * 100 for v, _ in fr], y=[r * 100 for _, r in fr], mode="lines", line=dict(color=GREEN, width=4, shape="spline"), hovertemplate=ht, name=L("Best mixes within your limits", "आपकी सीमाओं में सबसे अच्छे मिश्रण")))
         for i, x in enumerate(ASSETS):
-            fig.add_trace(go.Scatter(x=[vols[i] * 100], y=[P["mu"][i] * 100], mode="markers+text", text=[L(x, A_HI[x])], textposition="top center",
-                                     marker=dict(size=12, color=A_COL[x], line=dict(color="#fff", width=2)), name=x, showlegend=False))
-        s = P["stat_core"]
-        fig.add_trace(go.Scatter(x=[s["vol"] * 100], y=[s["ret"] * 100], mode="markers", marker=dict(symbol="star", size=20, color=PINK, line=dict(color="#fff", width=1.5)),
-                                 name=f"{L('Your core mix', 'आपका कोर मिश्रण')} ({pct(s['ret'])} / {pct(s['vol'])})"))
-        m_ = P["stat_min"]
-        fig.add_trace(go.Scatter(x=[m_["vol"] * 100], y=[m_["ret"] * 100], mode="markers", marker=dict(size=12, color=DEEP), name=f"{L('Least-risk mix', 'सबसे कम रिस्क')} ({pct(m_['ret'])} / {pct(m_['vol'])})"))
-        fig.add_vline(x=P["rp"]["vol_cap"] * 100, line=dict(color=PINK, dash="dash"), annotation_text=L("your risk limit", "आपकी रिस्क सीमा"))
-        fig.update_layout(title=L("Efficient frontier (risk vs return)", "इफ़िशिएंट फ्रंटियर (रिस्क बनाम रिटर्न)"), xaxis_title=L("Risk: yearly ups and downs (%)", "रिस्क: सालाना उतार-चढ़ाव (%)"),
-                          yaxis_title=L("Expected return (%)", "अपेक्षित रिटर्न (%)"))
-        st.plotly_chart(style(fig, 440), width="stretch")
+            fig.add_trace(go.Scatter(x=[vols[i]], y=[mus[i]], mode="markers", marker=dict(size=14, color=A_COL[x], line=dict(color="#fff", width=2)), name=L(x, A_HI[x]), hovertemplate=ht, showlegend=False))
+        fig.add_trace(go.Scatter(x=[m_["vol"] * 100], y=[m_["ret"] * 100], mode="markers", marker=dict(size=13, color=DEEP, symbol="diamond", line=dict(color="#fff", width=1.5)), hovertemplate=ht, name=L("Least-risk mix", "सबसे कम रिस्क")))
+        fig.add_trace(go.Scatter(x=[s["vol"] * 100], y=[s["ret"] * 100], mode="markers", marker=dict(symbol="star", size=23, color=PINK, line=dict(color="#fff", width=1.5)), hovertemplate=ht, name=L("Your core mix", "आपका कोर मिश्रण")))
+        # labels: try a few places around each dot and keep the first one that hits no dot, no curve and no other label
+        W_, H_ = 620.0, 350.0
+        xmin = -.07 * xmax
+        px_ = lambda a, b: ((a - xmin) / (xmax - xmin) * W_, (b - yr[0]) / (yr[1] - yr[0]) * H_)
+        fine = [((1 - t) * p[0] + t * q[0], (1 - t) * p[1] + t * q[1]) for p, q in zip(fr, fr[1:]) for t in np.linspace(0, 1, 6)]
+        busy = [px_(v * 100, r * 100) for v, r in fine] + [px_(a, b) for a, b in zip(vols, mus)] + [px_(s["vol"] * 100, s["ret"] * 100), px_(m_["vol"] * 100, m_["ret"] * 100)]
+        boxes = []
+        labs = [(s["vol"] * 100, s["ret"] * 100, f"<b>{L('Your core mix', 'आपका कोर मिश्रण')}</b><br>{L('return', 'रिटर्न')} {pct(s['ret'])}, {L('risk', 'रिस्क')} {pct(s['vol'])}", 170, 36),
+                (m_["vol"] * 100, m_["ret"] * 100, f"{L('Least-risk mix', 'सबसे कम रिस्क')} ({pct(m_['ret'])})", 160, 18)] + [(vols[i], mus[i], L(x, A_HI[x]), 24 + 7 * len(x), 18) for i, x in enumerate(ASSETS)]
+        for a, b, t, bw, bh in labs:
+            X, Y = px_(a, b)
+            best = None
+            wide = [(bw / 2 + 25, -42), (bw / 2 + 10, -80)] if bw > 130 else []      # long labels go to the open space at the lower right first
+            for ox, oy in wide + [(0, 30), (0, -30), (bw / 2 + 18, 0), (-bw / 2 - 18, 0), (bw / 2 + 25, -42), (-bw / 2 - 25, 42), (bw / 2 + 25, 42), (-bw / 2 - 25, -42), (0, 72), (0, -72), (bw / 2 + 60, -80), (-bw / 2 - 60, 80)]:
+                cx, cy = X + ox, Y + oy
+                x0, x1, y0, y1 = cx - bw / 2 - 3, cx + bw / 2 + 3, cy - bh / 2 - 5, cy + bh / 2 + 5
+                hits = sum(x0 < u < x1 and y0 < v < y1 for u, v in busy) + 3 * sum(x0 < q1 and x1 > q0 and y0 < q3 and y1 > q2 for q0, q1, q2, q3 in boxes)
+                hits += 5 * (x0 < 0 or x1 > W_ or y0 < 0 or y1 > H_)
+                if best is None or hits < best[0]:
+                    best = (hits, ox, oy, (x0, x1, y0, y1))
+                if hits == 0:
+                    break
+            _, ox, oy, box = best
+            boxes.append(box)
+            far = abs(oy) > 32
+            fig.add_annotation(x=a, y=b, text=t, ax=ox, ay=-oy, showarrow=True, arrowwidth=1.2, arrowcolor="#555555" if far else "rgba(0,0,0,0)", standoff=9, font=dict(size=12.5))
+        fig.update_layout(title=L("Efficient frontier (risk vs return)", "इफ़िशिएंट फ्रंटियर (रिस्क बनाम रिटर्न)"), xaxis_title=L("Risk: yearly ups and downs", "रिस्क: सालाना उतार-चढ़ाव"),
+                          yaxis_title=L("Expected return a year", "अपेक्षित सालाना रिटर्न"))
+        fig.update_xaxes(range=[xmin, xmax], ticksuffix="%", tickvals=list(range(0, int(xmax) + 1, 5)))
+        fig.update_yaxes(range=yr, ticksuffix="%")
+        chart(fig, "frontier", 460)
         why(L(f"The reward target was {pct(P['target'])}. The star is the lowest-risk mix on the curve that reaches it, inside your {pct(P['rp']['vol_cap'], 0)} limit. "
               "The core mix is for long-term money. Short goals use debt, middle goals use half and half.",
               f"रिवॉर्ड लक्ष्य {pct(P['target'])} था। तारा उस वक्र का सबसे कम-रिस्क मिश्रण है जो इसे आपकी {pct(P['rp']['vol_cap'], 0)} सीमा में पाता है।"))
         wd = pd.DataFrame({L("Mix", "मिश्रण"): [L("Your core mix", "कोर मिश्रण"), L("Overall (all goals)", "कुल (सभी लक्ष्य)"), L("Least risk", "सबसे कम रिस्क")] + ([L("Best risk-adjusted", "सबसे अच्छा जोखिम-समायोजित")] if P["w_sh"] else [])})
         for i, x in enumerate(ASSETS):
             wd[L(x, A_HI[x])] = [f"{P['w_core'][i]:.0%}", f"{P['w_all'][i]:.0%}", f"{P['w_min'][i]:.0%}"] + ([f"{P['w_sh'][i]:.0%}"] if P["w_sh"] else [])
-        st.dataframe(wd, hide_index=True, width="stretch")
+        table(wd)
     with t2:
         rows = []
         for x in ASSETS:
@@ -1076,7 +1275,7 @@ def page_models():
                          "Bounds test": r.get("conclusion", "-"), "Speed back to link": None if not np.isfinite(r.get("ecm", np.nan)) else round(r["ecm"], 3),
                          L("Away from link", "लिंक से दूरी"): None if not np.isfinite(r.get("gap", np.nan)) else f"{r['gap']:+.1%}", L("Return adjustment", "रिटर्न समायोजन"): f"{r.get('tilt', 0):+.1%}"})
         if rows:
-            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            table(rows)
         else:
             st.info(L("ARDL needs live market data. It is skipped when data is not reachable.", "ARDL को लाइव बाज़ार डेटा चाहिए। डेटा न मिलने पर यह छोड़ा जाता है।"))
         why(L("ARDL is fitted on weekly log prices with USD/INR, Brent crude and the US 10Y yield. The Pesaran bounds test checks for a long-run link. "
@@ -1093,14 +1292,20 @@ def page_models():
                 rows.append({L("Asset", "एसेट"): L(x, A_HI[x]), L("Trend now", "अभी ट्रेंड"): "⬆ Up" if r["up"] else "⬇ Down", L("Rule return %", "नियम रिटर्न %"): round(r["strat_ret"], 1),
                              L("Buy & hold %", "खरीदकर रखें %"): round(r["hold_ret"], 1), L("Worst fall (rule)", "सबसे बड़ी गिरावट (नियम)"): f"{r['dd']:.0f}%", L("Worst fall (hold)", "सबसे बड़ी गिरावट (होल्ड)"): f"{r['hold_dd']:.0f}%",
                              L("Time invested", "निवेशित समय"): f"{r['time_in']:.0f}%", L("Return adjustment", "रिटर्न समायोजन"): f"{r['tilt']:+.1%}"})
-            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            table(rows)
             pick = st.selectbox(L("Asset", "एसेट"), ok, format_func=lambda x: L(x, A_HI[x]), key="algo_pick")
             r = M["algo"][pick]
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(x=r["bh"].index, y=r["bh"].values, name=L("Buy & hold", "खरीदकर रखें"), line=dict(color="#86CBAE", width=2.5)))
-            fig.add_trace(go.Scatter(x=r["eq"].index, y=r["eq"].values, name=L("Trend rule (50/200)", "ट्रेंड नियम (50/200)"), line=dict(color=PINK, width=2.5)))
-            fig.update_layout(title=f"{L(pick, A_HI[pick])}: {L('growth of ₹100', '₹100 की बढ़त')}")
-            st.plotly_chart(style(fig, 360), width="stretch")
+            fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[.68, .32], vertical_spacing=.12, subplot_titles=("", L("Fall from the last high (%)", "पिछले शिखर से गिरावट (%)")))
+            for ser, col, fillc, nm in ((r["bh"], DEEP, "rgba(31,90,58,.12)", L("Buy & hold", "खरीदकर रखें")), (r["eq"], PINK, "rgba(231,90,138,.18)", L("Trend rule (50/200)", "ट्रेंड नियम (50/200)"))):
+                fig.add_trace(go.Scatter(x=ser.index, y=ser.values, mode="lines", name=f"{nm}: ₹{ser.iloc[-1]:,.0f}", line=dict(color=col, width=2.5), hovertemplate="₹%{y:.0f}"), row=1, col=1)
+                fall = (ser / ser.cummax() - 1) * 100
+                fig.add_trace(go.Scatter(x=fall.index, y=fall.values, mode="lines", line=dict(color=col, width=1.5), fill="tozeroy", fillcolor=fillc, showlegend=False, name=nm, hovertemplate="%{y:.1f}%"), row=2, col=1)
+            fig.add_hline(y=100, line=dict(color="#999999", width=1, dash="dot"), row=1, col=1)
+            fig.update_layout(title=f"{L(pick, A_HI[pick])}: {L('growth of ₹100', '₹100 की बढ़त')}", hovermode="x unified")
+            fig.update_annotations(font_size=13, x=0, xanchor="left")
+            fig.update_yaxes(tickprefix="₹", row=1, col=1)
+            fig.update_yaxes(ticksuffix="%", row=2, col=1)
+            chart(fig, "algo", 460)
             why(L("The rule is invested while the 50-day average is above the 200-day average. Moneytree does not trade for you. It uses the rule's record to judge if the current trend is worth respecting: "
                   "a downtrend with a good record lowers that asset's return view by 2%; an uptrend with a good record raises it by 1%.",
                   "नियम तब निवेशित रहता है जब 50-दिन औसत 200-दिन औसत से ऊपर हो। Moneytree आपके लिए ट्रेड नहीं करता। यह नियम के रिकॉर्ड से तय करता है कि मौजूदा ट्रेंड मायने रखता है या नहीं।"))
@@ -1132,7 +1337,10 @@ def welcome():
     st.markdown(hero_html(), unsafe_allow_html=True)
     _, mid, _ = st.columns([2, 2, 2])
     with mid:
-        st.button(L("Start my journey  🪷", "मेरी यात्रा शुरू करें  🪷"), type="primary", key="start", width="stretch", on_click=lambda: ss.update(started=True, page="you"))
+        if ss.answers:                                        # came back with the Home button: answers are kept
+            st.button(L("Continue my journey ➜", "यात्रा जारी रखें ➜"), type="primary", key="resume", width="stretch", on_click=lambda: ss.update(started=True, page=ss.get("last_page", "you")))
+        else:
+            st.button(L("Start my journey  🪷", "मेरी यात्रा शुरू करें  🪷"), type="primary", key="start", width="stretch", on_click=lambda: ss.update(started=True, page="you"))
     st.markdown(f'<div class="mt-foot">{L("Educational use only. Not investment advice. Moneytree is not a SEBI-registered adviser.", "सिर्फ़ शैक्षिक उपयोग। निवेश सलाह नहीं। Moneytree SEBI-पंजीकृत सलाहकार नहीं है।")}</div>', unsafe_allow_html=True)
 
 
@@ -1142,14 +1350,17 @@ PAGES = {"you": page_you, "risk": page_risk, "portfolio": page_portfolio, "plan"
 
 
 def shell():
-    c1, c2 = st.columns([4, 1])
+    c1, c0, c2 = st.columns([6, 1.4, 2.2], vertical_alignment="center")
     with c1:
         st.markdown('<div class="mt-brand">🪷 Money<b>tree</b></div>', unsafe_allow_html=True)
+    with c0:
+        home_btn("home_top")
     with c2:
         st.radio("Language", ["English", "हिन्दी"], horizontal=True, key="lang", label_visibility="collapsed")
     with st.container(key="nav"):
         st.radio("Menu", [k for k, _, _ in NAV], format_func=lambda k: next(L(en, hi) for kk, en, hi in NAV if kk == k), horizontal=True, key="page", label_visibility="collapsed")
     PAGES[ss.page]()
+    home_btn("home_bottom")
     st.markdown(f'<div class="mt-foot">{L("Educational use only. Not investment advice.", "सिर्फ़ शैक्षिक उपयोग। निवेश सलाह नहीं।")}</div>', unsafe_allow_html=True)
 
 

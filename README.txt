@@ -15,3 +15,9 @@ Journey: Welcome -> 1 You (chat) -> 2 Risk & reward (decided by the app) -> 3 Po
          -> 5 Model room -> 6 Research (Bank Lab).
 Models:  mean-variance optimisation (SLSQP) + ARDL bounds test (weekly, vs USD/INR, Brent, US 10Y) + SMA 50/200 algo back-test.
 Educational only. Not investment advice.
+
+Latest changes:
+- Text is black and the app stays light, even if the visitor's laptop or browser is in dark mode.
+- Charts redrawn: goal cost, ring chart, goal fan chart, SIP by goal, SWP, efficient frontier, algo back-test.
+- Home button at the top and bottom of every page. Answers are kept; use "Continue my journey" to go back.
+- The models and their numbers are unchanged.
